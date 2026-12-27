@@ -19,6 +19,9 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 PORT = int(os.environ.get("FM_PORT", "8080"))
 TOKEN = os.environ.get("FM_TOKEN", "")
 HELPER = os.environ.get("FM_INPUT", "/tmp/fminput")
+# auto: ffmpeg when it works, screencapture otherwise. screencapture: always the
+# WindowServer path (slower, but avfoundation can miss GPU-composited layers).
+CAPTURE_MODE = os.environ.get("FM_CAPTURE", "auto")
 
 # screencapture itself takes ~0.15 s per shot, so this pause sets the fallback
 # rate (~3 fps). The ffmpeg path is preferred when it has screen permission.
@@ -165,19 +168,20 @@ def capture_screencapture():
 
 
 def start_capture():
-    idx = ffmpeg_screen_index()
-    if idx is not None:
-        CAPTURE[0] = "ffmpeg"
-        t = threading.Thread(target=capture_ffmpeg, args=(idx,), daemon=True)
-        t.start()
-        deadline = time.time() + 12
-        while time.time() < deadline:
-            with FRAME_LOCK:
-                if FRAME:
-                    log("ffmpeg capture OK")
-                    return
-            time.sleep(0.5)
-        log("ffmpeg produced no frames, falling back")
+    if CAPTURE_MODE != "screencapture":
+        idx = ffmpeg_screen_index()
+        if idx is not None:
+            CAPTURE[0] = "ffmpeg"
+            t = threading.Thread(target=capture_ffmpeg, args=(idx,), daemon=True)
+            t.start()
+            deadline = time.time() + 12
+            while time.time() < deadline:
+                with FRAME_LOCK:
+                    if FRAME:
+                        log("ffmpeg capture OK")
+                        return
+                time.sleep(0.5)
+            log("ffmpeg produced no frames, falling back")
     threading.Thread(target=capture_screencapture, daemon=True).start()
 
 

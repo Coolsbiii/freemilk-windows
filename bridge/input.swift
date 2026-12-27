@@ -137,17 +137,15 @@ case "type":
     usleep(15_000)
     postKey(unicodeEvent(s, down: false))
     usleep(150_000)
+    // A control that exposes no AX value (Safari's address bar, web canvases)
+    // cannot confirm the typing. Trust the unicode event: reporting nochange
+    // would make the caller type the text again and double every character.
+    guard let had = before else { print("typed"); exit(0) }
     var after = focusedValue()
-    if after == before {
-        if axSetFocused(s) {
-            usleep(150_000)
-            after = focusedValue()
-        }
+    if after == had {
+        if axSetFocused(s) { usleep(150_000); after = focusedValue() }
     }
-    if after == before {
-        print("nochange")
-        exit(3)
-    }
+    if after == had { print("nochange"); exit(3) }
     print("typed")
 
 case "paste":

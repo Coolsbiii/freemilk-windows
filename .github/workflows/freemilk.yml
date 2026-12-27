@@ -107,6 +107,11 @@ jobs:
           pgrep -fl FreeMilk || true
 
       - name: Start the web desktop
+        env:
+          # avfoundation missed WebKit's on-screen layer in this VM (web pages
+          # streamed white while the Start Page drew fine). screencapture goes
+          # through the WindowServer composite and captures the real screen.
+          FM_CAPTURE: screencapture
         run: |
           set -eux
           export FM_TOKEN=$(openssl rand -hex 10)
