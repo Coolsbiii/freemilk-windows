@@ -2,9 +2,11 @@
 #
 # FreeMilk has no Windows build yet. The real app runs on a free GitHub Actions
 # macOS runner (see .github/workflows/freemilk.yml) and that workflow publishes
-# its tunnel link to the rolling `live` release as url.txt. This script reads
-# that link, checks the tunnel answers, and opens it as an app window with
-# Edge or Chrome (falls back to the default browser).
+# its tunnel link to the rolling `live` release as url.txt (line 1: link,
+# line 2: start time in epoch seconds). This script reads that asset straight
+# from github.com — no API call, so no 60/hour rate limit while it waits — then
+# opens the link as an app window with Edge or Chrome (default browser as the
+# fallback).
 #
 # Starting a fresh session without opening the Actions page takes a GitHub
 # token: set $env:FREEMILK_GH_TOKEN, or save a fine-grained PAT (Actions: write,
@@ -12,11 +14,15 @@
 # opens the Run-workflow page and waits for the new session to publish.
 
 $ErrorActionPreference = 'Stop'
-$Repo     = 'Coolsbiii/freemilk-windows'
-$Workflow = 'freemilk.yml'
-$Branch   = 'main'
-$Api      = "https://api.github.com/repos/$Repo"
-$Headers  = @{ 'User-Agent' = 'FreeMilk-Windows' }
+$Repo       = 'Coolsbiii/freemilk-windows'
+$Workflow   = 'freemilk.yml'
+$Branch     = 'main'
+$Api        = "https://api.github.com/repos/$Repo"
+$LinkUrl    = "https://github.com/$Repo/releases/download/live/url.txt"
+$DispatchUrl = "$Api/actions/workflows/$Workflow/dispatches"
+$ActionsUrl = "https://github.com/$Repo/actions/workflows/$Workflow"
+$PollSeconds = 6
+$WaitMinutes = 20
 
 function Get-Token {
   if ($env:FREEMILK_GH_TOKEN) { return $env:FREEMILK_GH_TOKEN.Trim() }
@@ -25,18 +31,24 @@ function Get-Token {
   return $null
 }
 
-# The link the workflow last published, or $null if nobody has run it yet.
+# The link the workflow last published, or $null before the first session.
+# The cache-buster goes through github.com (Fastly), so a fresh upload wins over
+# any edge copy of the old url.txt.
 function Get-Live {
-  try {
-    $rel = Invoke-RestMethod -UseBasicParsing -Headers $Headers -Uri "$Api/releases/tags/live"
-  } catch { return $null }
-  $asset = $rel.assets | Where-Object { $_.name -eq 'url.txt' } | Select-Object -First 1
-  if (-not $asset) { return $null }
   $bust = [DateTimeOffset]::UtcNow.ToUnixTimeSeconds()
-  $content = (Invoke-WebRequest -UseBasicParsing -Headers $Headers -Uri ($asset.browser_download_url + "?v=$bust")).Content
-  $url = $content.Trim()
-  if (-not $url) { return $null }
-  return @{ Url = $url; UpdatedAt = [datetime]$asset.updated_at }
+  try {
+    $res = Invoke-WebRequest -UseBasicParsing -TimeoutSec 10 -Uri "$LinkUrl`?v=$bust"
+  } catch { return $null }
+  $lines = @($res.Content -split "`r?`n" | Where-Object { $_.Trim() })
+  if ($lines.Count -lt 1) { return $null }
+  $started = 0L
+  if ($lines.Count -ge 2 -and [long]::TryParse($lines[1].Trim(), [ref]$started)) {
+    $when = [DateTimeOffset]::FromUnixTimeSeconds($started).LocalDateTime
+  } else {
+    # No epoch in the file: treat it as just published; Test-Live still gates it.
+    $when = Get-Date
+  }
+  return @{ Url = $lines[0].Trim(); Started = $when }
 }
 
 # A dead session's tunnel stops answering; that is the only honest liveness test.
@@ -55,7 +67,7 @@ function Start-Session($token) {
   $hdrs = @{ 'User-Agent' = 'FreeMilk-Windows'; Authorization = "Bearer $token"; Accept = 'application/vnd.github+json' }
   try {
     Invoke-RestMethod -UseBasicParsing -Method Post -Headers $hdrs -ContentType 'application/json' `
-      -Uri "$Api/actions/workflows/$Workflow/dispatches" -Body $body | Out-Null
+      -Uri $DispatchUrl -Body $body | Out-Null
     return $true
   } catch {
     Write-Host "Could not start a session with the saved token: $($_.Exception.Message)"
@@ -89,20 +101,27 @@ Write-Host 'No live FreeMilk session right now - starting one...'
 $askedAt = (Get-Date)
 $token = Get-Token
 if (-not (Start-Session $token)) {
-  # No token: GitHub's own Run-workflow button does the dispatch.
-  Start-Process "https://github.com/$Repo/actions/workflows/$Workflow"
-  Write-Host 'On the page that just opened, press "Run workflow" (sign in as the repo owner if asked).'
+  # No token (or it was rejected): GitHub's own Run-workflow button dispatches.
+  Start-Process $ActionsUrl
+  Write-Host "On the page that just opened, press `"Run workflow`" (sign in as the repo owner if asked)."
 }
 
 # A macOS runner takes a few minutes to boot, install FreeMilk and open the tunnel.
-$deadline = (Get-Date).AddMinutes(15)
+$deadline = (Get-Date).AddMinutes($WaitMinutes)
+$lastNote = Get-Date
 while ((Get-Date) -lt $deadline) {
-  Start-Sleep -Seconds 5
+  Start-Sleep -Seconds $PollSeconds
   $live = Get-Live
-  if ($live -and $live.UpdatedAt -ge $askedAt.AddSeconds(-30) -and (Test-Live $live)) {
+  # Accept only a session published after we asked for one (30 s slack for clocks).
+  if ($live -and $live.Started -ge $askedAt.AddSeconds(-30) -and (Test-Live $live)) {
     Open-Window $live.Url
     exit 0
   }
+  if (((Get-Date) - $lastNote).TotalSeconds -ge 30) {
+    $lastNote = Get-Date
+    $waited = [int]((Get-Date) - $askedAt).TotalSeconds
+    Write-Host ("Still waiting for the Mac to come up... {0}m{1:00}s" -f [int]($waited / 60), ($waited % 60))
+  }
 }
-Write-Host "FreeMilk did not come up in time. Check https://github.com/$Repo/actions"
+Write-Host "FreeMilk did not come up in time. Check $ActionsUrl"
 exit 1

@@ -52,9 +52,11 @@ jobs:
           curl -fL --retry 3 --retry-delay 2 -o /tmp/FreeMilk.dmg https://updates.freemilk.ai/FreeMilk.dmg \
             || curl -fL --retry 3 --retry-delay 2 -o /tmp/FreeMilk.dmg \
                  https://freemilk-mac-updates-682587638607.us-west1.run.app/mac/FreeMilk_2_4_0_1179.dmg
-          hdiutil attach /tmp/FreeMilk.dmg -nobrowse -quiet
-          cp -R /Volumes/FreeMilk/FreeMilk.app /Applications/
-          hdiutil detach /Volumes/FreeMilk -quiet || true
+          # Mount at a fixed point: the volume name inside the DMG is not ours to assume.
+          mkdir -p /tmp/fm-dmg
+          hdiutil attach /tmp/FreeMilk.dmg -nobrowse -quiet -mountpoint /tmp/fm-dmg
+          cp -R /tmp/fm-dmg/FreeMilk.app /Applications/
+          hdiutil detach /tmp/fm-dmg -quiet || true
           xattr -dr com.apple.quarantine /Applications/FreeMilk.app || true
           ls -la /Applications/FreeMilk.app/Contents/MacOS/
 
@@ -123,7 +125,11 @@ jobs:
           done
           [ -n "$URL" ] || { echo "no tunnel URL"; tail -40 /tmp/shots/cloudflared.log; exit 1; }
           LINK="$URL/?t=$FM_TOKEN"
-          printf '%s\n' "$LINK" > /tmp/shots/url.txt
+          # Two lines: the link, then the start time in epoch seconds. The
+          # Windows launcher polls the asset directly (no API, no rate limit)
+          # and uses the epoch to tell a fresh session from a stale one.
+          printf '%s\n%s\n' "$LINK" "$(date +%s)" > /tmp/shots/url.txt
+          curl -fsS --max-time 20 "$URL/health" || true
           # Rolling release the Windows launcher polls: the asset's updated_at
           # tells it when this session started.
           gh release view live >/dev/null 2>&1 || gh release create live \

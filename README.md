@@ -26,7 +26,8 @@ with `-ExecutionPolicy Bypass`, so nothing needs installing.
 If the session that is live is not the one you want, or none is up, the launcher
 opens the Actions page — press **Run workflow** and it connects when the new
 session publishes (about 6–8 minutes to boot the Mac, install the app and open
-the tunnel).
+the tunnel; give it up to 20). It polls the published link directly on github.com,
+never the API, so it can wait as long as it needs.
 
 ## Sessions
 
