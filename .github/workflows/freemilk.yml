@@ -106,12 +106,24 @@ jobs:
           screencapture -x /tmp/shots/freemilk-1.png || true
           pgrep -fl FreeMilk || true
 
+      - name: Install Chrome as the sign-in browser
+        run: |
+          # Safari's web content renders a blank white page in this VM (the
+          # page loads, nothing paints). Chrome's software renderer draws, so
+          # make it the default browser that FreeMilk's sign-in opens into.
+          brew install --cask google-chrome || true
+          brew install defaultbrowser || true
+          defaultbrowser chrome || {
+            # No defaultbrowser helper: register Chrome for http(s) directly.
+            defaults write com.apple.LaunchServices/com.apple.launchservices.secure LSHandlers -array-add \
+              '{ LSHandlerContentType = "public.html"; LSHandlerRoleAll = "com.google.Chrome"; }' || true
+            defaults write com.apple.LaunchServices/com.apple.launchservices.secure LSHandlers -array-add \
+              '{ LSHandlerContentType = "public.url"; LSHandlerRoleAll = "com.google.Chrome"; }' || true
+            killall cfprefsd || true
+          }
+          ls -d "/Applications/Google Chrome.app" || echo "chrome missing"
+
       - name: Start the web desktop
-        env:
-          # avfoundation missed WebKit's on-screen layer in this VM (web pages
-          # streamed white while the Start Page drew fine). screencapture goes
-          # through the WindowServer composite and captures the real screen.
-          FM_CAPTURE: screencapture
         run: |
           set -eux
           export FM_TOKEN=$(openssl rand -hex 10)
