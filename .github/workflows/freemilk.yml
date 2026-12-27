@@ -112,6 +112,9 @@ jobs:
           # page loads, nothing paints). Chrome's software renderer draws, so
           # make it the default browser that FreeMilk's sign-in opens into.
           brew install --cask google-chrome || true
+          # Homebrew's download carries quarantine: without this, Gatekeeper
+          # stops the first launch with "Verifying..." and an Open prompt.
+          xattr -dr com.apple.quarantine "/Applications/Google Chrome.app" || true
           brew install defaultbrowser || true
           defaultbrowser chrome || {
             # No defaultbrowser helper: register Chrome for http(s) directly.
@@ -121,6 +124,12 @@ jobs:
               '{ LSHandlerContentType = "public.url"; LSHandlerRoleAll = "com.google.Chrome"; }' || true
             killall cfprefsd || true
           }
+          # macOS asks "change your default browser to Chrome?" - click it for
+          # the user so sign-in lands in Chrome without a dialog in the way.
+          for i in $(seq 1 10); do
+            osascript -e 'tell application "System Events" to tell process "CoreServicesUIAgent" to click button "Use Chrome" of window 1' 2>/dev/null && break || true
+            sleep 2
+          done
           ls -d "/Applications/Google Chrome.app" || echo "chrome missing"
 
       - name: Start the web desktop

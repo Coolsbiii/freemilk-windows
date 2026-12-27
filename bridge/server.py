@@ -213,9 +213,12 @@ def osa_keystroke(s):
 
 
 def type_text(s):
-    out, _ = inject_wait(["type", s])
-    if out != "typed":
-        log("helper type:", out or "(no output)")
+    # Clipboard + Cmd+V: Chromium's renderer ignores posted unicode key events,
+    # so a paste is the one path that lands in web fields (sign-in pages) as
+    # well as native ones.
+    out, _ = inject_wait(["paste", s])
+    if out != "pasted":
+        log("helper paste:", out or "(no output)")
         osa_keystroke(s)
 
 
