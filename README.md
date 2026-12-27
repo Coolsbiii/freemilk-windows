@@ -1,0 +1,80 @@
+# FreeMilk for Windows
+
+The genuine FreeMilk app, running in its own window on your Windows PC.
+
+FreeMilk has no Windows build yet. The app ships as an arm64 macOS 26 binary, and
+its backend refuses anything that is not the app itself (Apple DeviceCheck gate),
+so a hand-written Windows client cannot sign in. This repo does the honest thing
+instead: a free GitHub Actions Apple-silicon runner runs the **real FreeMilk app**,
+streams its screen to your browser, and sends your mouse, wheel and keyboard back
+to it. On Windows that shows up as a plain app window, signed in to your own
+account, with your own daily allowance.
+
+## Use it
+
+1. Download two files from this repo into the same folder on your PC:
+   [windows/FreeMilk.bat](windows/FreeMilk.bat) and [windows/FreeMilk.ps1](windows/FreeMilk.ps1)
+   (open the file, use *Download raw file*).
+2. Double-click `FreeMilk.bat`.
+3. Sign in to FreeMilk inside the window (Google, your own account).
+
+The launcher reads the link the running session published, checks the tunnel
+answers, and opens it in an Edge/Chrome app window (no tabs, no address bar).
+Windows 10/11 already has Edge, and `FreeMilk.bat` runs the bundled PowerShell
+with `-ExecutionPolicy Bypass`, so nothing needs installing.
+
+If the session that is live is not the one you want, or none is up, the launcher
+opens the Actions page — press **Run workflow** and it connects when the new
+session publishes (about 6–8 minutes to boot the Mac, install the app and open
+the tunnel).
+
+## Sessions
+
+- The workflow is scheduled every 6 hours and each session stays alive 5½ hours,
+  so one is almost always up: double-click the bat and you are in.
+- A new run replaces the old one (one Mac at a time).
+- Ending a session early: cancel the run in the **Actions** tab.
+- GitHub disables a schedule after 60 days with no pushes to the repo; any push
+  turns it back on.
+- Sessions are ephemeral. Sign in each new session, and keep your work in
+  GitHub or FreeMilk Drive — the Mac is wiped when its run ends.
+
+## Starting a session from the launcher (optional)
+
+To have `FreeMilk.bat` press Run workflow for you, give it a GitHub token:
+create a fine-grained PAT at <https://github.com/settings/personal-access-tokens/new>
+with **Actions: read and write** and **Contents: read** on this repo, and save it
+as `%APPDATA%\FreeMilk\token.txt` (or in `FREEMILK_GH_TOKEN`). The launcher then
+dispatches the workflow and waits for the link itself.
+
+## How it works
+
+| Path | What it is |
+| --- | --- |
+| `.github/workflows/freemilk.yml` | Boots `macos-26`, installs FreeMilk, launches it, starts the bridge, opens a Cloudflare tunnel, publishes the link to the `live` release |
+| `bridge/server.py` | Streams the Mac screen as MJPEG and forwards input to CoreGraphics |
+| `bridge/ui.html` | The browser desktop: letterbox-aware pointer mapping, key batching, fullscreen |
+| `bridge/input.swift` | CoreGraphics injector: pid-targeted keys, AX verification, clipboard paste |
+| `bridge/grant_tcc.sh` | Grants Accessibility + Screen Recording (runners boot with SIP off) |
+| `bridge/keyboard_selftest.sh` | Proves which typing path works on that runner |
+| `windows/FreeMilk.bat`, `windows/FreeMilk.ps1` | The Windows launcher |
+
+The live link lives in the `live` release as `url.txt`; its `updated_at` is when
+the session started.
+
+## Limits
+
+- One Mac at a time, ~5½ hours per session, wiped when the run ends.
+- Screen stream is ~8 fps over the tunnel — fine for building, not a game stream.
+- GitHub Actions is built for CI; using a runner as a desktop is outside their
+  acceptable-use policy. Fine for a session, not as a daily driver. For daily
+  use, rent an Apple-silicon Mac (Scaleway ~€0.10/h, MacStadium, MacinCloud) and
+  connect with a VNC client — same app, no policy question.
+- Your own FreeMilk account, allowance and limits apply inside the app; this repo
+  adds none and bypasses nothing.
+
+## Credits and legal
+
+Bridge and runner recipe adapted from [Zul-Qarnain/freemilk-mac](https://github.com/Zul-Qarnain/freemilk-mac) (public).
+FreeMilk is made by Milq. This repo is unofficial and not affiliated with them.
+MIT licensed — see [LICENSE](LICENSE).
