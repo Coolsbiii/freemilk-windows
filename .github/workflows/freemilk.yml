@@ -90,6 +90,9 @@ jobs:
           screencapture -x /tmp/shots/freemilk-1.png || true
           pgrep -fl FreeMilk || true
 
+      - name: Make sure ffmpeg is there
+        run: command -v ffmpeg || brew install --quiet ffmpeg || true
+
       - name: Start the web desktop
         run: |
           set -eux

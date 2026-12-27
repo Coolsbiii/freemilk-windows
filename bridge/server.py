@@ -34,7 +34,44 @@ def run(cmd, timeout=20):
     return subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
 
 
+def jpeg_size(data, limit=65536):
+    """Width and height from a JPEG's SOF marker; None when it cannot be read."""
+    v = data[:limit]
+    i, n = 2, len(v) - 9
+    while i < n:
+        if v[i] != 0xFF:
+            i += 1
+            continue
+        m = v[i + 1]
+        if m in (0xC0, 0xC1, 0xC2, 0xC3, 0xC5, 0xC6, 0xC7, 0xC9, 0xCA, 0xCB, 0xCD, 0xCE, 0xCF):
+            h = (v[i + 5] << 8) + v[i + 6]
+            w = (v[i + 7] << 8) + v[i + 8]
+            return (w, h) if w and h else None
+        if m == 0xD8 or m == 0xD9 or 0xD0 <= m <= 0xD7:
+            i += 2
+            continue
+        seg = (v[i + 2] << 8) + v[i + 3]
+        if seg < 2:
+            return None
+        i += 2 + seg
+    return None
+
+
 def detect_screen():
+    # Ground truth is a real screencapture: it comes out in display pixels and
+    # needs no Automation permission. The ffmpeg stream may be scaled down, so
+    # pointer mapping must use this size, never the frame's.
+    try:
+        tmp = "/tmp/fm_probe.jpg"
+        run(["screencapture", "-x", "-t", "jpg", tmp], timeout=20)
+        with open(tmp, "rb") as f:
+            size = jpeg_size(f.read())
+        if size:
+            SCREEN[0], SCREEN[1] = size
+            log("screen (screencapture):", SCREEN)
+            return
+    except Exception as e:
+        log("screencapture probe failed:", e)
     try:
         out = run(["osascript", "-e",
                    'tell application "Finder" to get bounds of window of desktop']).stdout.strip()
