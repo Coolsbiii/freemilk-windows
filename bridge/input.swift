@@ -27,6 +27,14 @@ func postKey(_ e: CGEvent?) {
     e.post(tap: .cghidEventTap)
 }
 
+/// One delivery only. Chromium takes both the pid-posted and the HID event, so
+/// a Cmd+V sent through postKey pastes twice ("aabcc" for "abc").
+func postOnce(_ e: CGEvent?) {
+    guard let e = e else { return }
+    if let pid = frontApp()?.processIdentifier { e.postToPid(pid) }
+    else { e.post(tap: .cghidEventTap) }
+}
+
 func focusedElement() -> AXUIElement? {
     guard let pid = frontApp()?.processIdentifier else { return nil }
     let app = AXUIElementCreateApplication(pid)
@@ -158,7 +166,7 @@ case "paste":
     for down in [true, false] {
         let e = CGEvent(keyboardEventSource: src, virtualKey: 9, keyDown: down)
         e?.flags = CGEventFlags(rawValue: 1 << 20)
-        postKey(e)
+        postOnce(e)
     }
     print("pasted")
 
