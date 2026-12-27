@@ -13,7 +13,7 @@ import AppKit
 
 let src = CGEventSource(stateID: .combinedSessionState)
 let hid = CGEventSource(stateID: .hidSystemState)
-let a = CommandLine.arguments
+var a = CommandLine.arguments
 
 func num(_ i: Int) -> Double { i < a.count ? (Double(a[i]) ?? 0) : 0 }
 func pt(_ x: Int, _ y: Int) -> CGPoint { CGPoint(x: num(x), y: num(y)) }
@@ -72,6 +72,7 @@ func unicodeEvent(_ s: String, down: Bool) -> CGEvent? {
     return e
 }
 
+func dispatch(_ a: [String]) {
 let cmd = a.count > 1 ? a[1] : ""
 
 switch cmd {
@@ -174,3 +175,20 @@ default:
     FileHandle.standardError.write(Data("unknown command\n".utf8))
     exit(2)
 }
+}
+
+if a.count > 1 && a[1] == "serve" {
+    // Persistent mode: one command per line on stdin, so the bridge posts mouse
+    // moves without starting a new process for every event. `a` is the shared
+    // argument list the parsers read, so replace it before each command.
+    while let line = readLine() {
+        let parts = line.split(separator: " ").map(String.init)
+        if parts.isEmpty { continue }
+        // Keep argv's layout (program name at index 0): the cases read a[1..4].
+        a = ["serve"] + parts
+        dispatch(a)
+    }
+    exit(0)
+}
+
+dispatch(a)

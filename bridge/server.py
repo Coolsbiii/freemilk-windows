@@ -5,9 +5,12 @@ Runs on the Mac: streams the screen as MJPEG and forwards mouse/keyboard to
 CoreGraphics through the compiled `fminput` helper. Lets a Windows browser
 drive the genuine FreeMilk app with no VNC/ARD authentication involved.
 """
+import base64
+import hashlib
 import json
 import os
 import re
+import struct
 import subprocess
 import sys
 import threading
@@ -27,8 +30,17 @@ CAPTURE_MODE = os.environ.get("FM_CAPTURE", "auto")
 # rate (~3 fps). The ffmpeg path is preferred when it has screen permission.
 FALLBACK_FRAME_INTERVAL = 0.12
 
+# Capture rate. The first version capped the stream at 8 fps; 15 fps halves the
+# age of every frame (a 1024x768 frame is ~70 KB, about 1 MB/s up the tunnel).
+STREAM_FPS = max(1, min(30, int(os.environ.get("FM_FPS", "15"))))
+JPEG_Q = os.environ.get("FM_JPEG_Q", "6")
+MAX_WIDTH = int(os.environ.get("FM_MAX_WIDTH", "1800"))
+
 FRAME = None
 FRAME_LOCK = threading.Lock()
+# Stream readers sleep on this instead of polling every 40 ms, so a new frame
+# leaves the Mac the moment ffmpeg produces it.
+FRAME_COND = threading.Condition(FRAME_LOCK)
 FRAME_SEQ = 0
 SCREEN = [1440, 900]
 CAPTURE = ["starting"]
@@ -105,18 +117,19 @@ def ffmpeg_screen_index():
 
 def store(frame):
     global FRAME, FRAME_SEQ
-    with FRAME_LOCK:
+    with FRAME_COND:
         FRAME = frame
         FRAME_SEQ += 1
+        FRAME_COND.notify_all()
 
 
 def capture_ffmpeg(index):
     cmd = [
         "ffmpeg", "-hide_banner", "-loglevel", "error",
-        "-f", "avfoundation", "-capture_cursor", "1", "-framerate", "15",
+        "-f", "avfoundation", "-capture_cursor", "1", "-framerate", str(STREAM_FPS),
         "-i", f"{index}:none",
-        "-vf", "fps=8,scale='min(1800,iw)':-2",
-        "-q:v", "6", "-f", "mjpeg", "-",
+        "-vf", f"fps={STREAM_FPS},scale='min({MAX_WIDTH},iw)':-2",
+        "-q:v", JPEG_Q, "-f", "mjpeg", "-",
     ]
     log("capture via:", " ".join(cmd))
     p = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
@@ -185,7 +198,38 @@ def start_capture():
     threading.Thread(target=capture_screencapture, daemon=True).start()
 
 
+# Fire-and-forget input goes to one long-lived `fminput serve` process. The old
+# path started a fresh Swift process per event; at 30 mouse moves a second that
+# queued ~30 processes on a 3-core runner and starved ffmpeg, which turned a
+# ~0.3 s round-trip into seconds of lag. A helper without `serve` exits at
+# once, so inject() falls back to spawning per event.
+INJECTOR = None
+INJECTOR_LOCK = threading.Lock()
+
+
+def start_injector():
+    global INJECTOR
+    try:
+        INJECTOR = subprocess.Popen(
+            [HELPER, "serve"], stdin=subprocess.PIPE, stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL, text=True, bufsize=1)
+        log("injector: persistent helper")
+    except Exception as e:
+        INJECTOR = None
+        log("injector: persistent helper unavailable:", e)
+
+
 def inject(args):
+    line = " ".join(str(x) for x in args) + "\n"
+    with INJECTOR_LOCK:
+        p = INJECTOR
+        if p is not None and p.poll() is None:
+            try:
+                p.stdin.write(line)
+                p.stdin.flush()
+                return
+            except Exception as e:
+                log("injector write failed:", e)
     try:
         subprocess.Popen([HELPER] + [str(x) for x in args],
                          stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
@@ -257,6 +301,52 @@ def handle_input(ev):
                              stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
 
+WS_GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
+MAX_WS_BYTES = 1_000_000
+
+
+def ws_frame(opcode, data=b""):
+    n = len(data)
+    if n < 126:
+        head = bytes([0x80 | opcode, n])
+    elif n < 65536:
+        head = bytes([0x80 | opcode, 126]) + struct.pack(">H", n)
+    else:
+        head = bytes([0x80 | opcode, 127]) + struct.pack(">Q", n)
+    return head + data
+
+
+def ws_read(rfile):
+    """One client frame as (opcode, payload); None on EOF or an oversized frame."""
+    hdr = rfile.read(2)
+    if len(hdr) < 2:
+        return None
+    opcode = hdr[0] & 0x0F
+    masked = hdr[1] & 0x80
+    n = hdr[1] & 0x7F
+    if n == 126:
+        ext = rfile.read(2)
+        if len(ext) < 2:
+            return None
+        n = struct.unpack(">H", ext)[0]
+    elif n == 127:
+        ext = rfile.read(8)
+        if len(ext) < 8:
+            return None
+        n = struct.unpack(">Q", ext)[0]
+    if n > MAX_WS_BYTES:
+        return None
+    mask = rfile.read(4) if masked else b""
+    if masked and len(mask) < 4:
+        return None
+    data = rfile.read(n)
+    if len(data) < n:
+        return None
+    if masked:
+        data = bytes(b ^ mask[i & 3] for i, b in enumerate(data))
+    return opcode, data
+
+
 class Handler(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
 
@@ -280,8 +370,50 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
 
+    def handle_ws(self):
+        """Input over one ordered WebSocket: no HTTP request per mouse move."""
+        if not self.authorized():
+            self.send_bytes(b"no", "text/plain", 403)
+            return
+        key = self.headers.get("Sec-WebSocket-Key", "")
+        if not key or self.headers.get("Upgrade", "").lower() != "websocket":
+            self.send_bytes(b"websocket only", "text/plain", 400)
+            return
+        accept = base64.b64encode(hashlib.sha1((key + WS_GUID).encode()).digest()).decode()
+        self.wfile.write(("HTTP/1.1 101 Switching Protocols\r\n"
+                          "Upgrade: websocket\r\n"
+                          "Connection: Upgrade\r\n"
+                          f"Sec-WebSocket-Accept: {accept}\r\n\r\n").encode())
+        self.wfile.flush()
+        self.close_connection = True
+        try:
+            while True:
+                got = ws_read(self.rfile)
+                if got is None:
+                    return
+                opcode, data = got
+                if opcode == 0x8:          # close
+                    return
+                if opcode == 0x9:          # ping
+                    self.wfile.write(ws_frame(0xA, data))
+                    self.wfile.flush()
+                    continue
+                if opcode != 0x1:          # only text JSON events
+                    continue
+                try:
+                    ev = json.loads(data.decode("utf-8", "replace") or "{}")
+                except ValueError:
+                    continue
+                if isinstance(ev, dict):
+                    handle_input(ev)
+        except Exception as e:
+            log("ws closed:", e)
+
     def do_GET(self):
         path = urlparse(self.path).path
+        if path == "/ws":
+            self.handle_ws()
+            return
         if path == "/health":
             with FRAME_LOCK:
                 size = len(FRAME) if FRAME else 0
@@ -310,11 +442,12 @@ class Handler(BaseHTTPRequestHandler):
             last = -1
             try:
                 while True:
-                    with FRAME_LOCK:
-                        frame, seq = FRAME, FRAME_SEQ
-                    if frame is None or seq == last:
-                        time.sleep(0.04)
-                        continue
+                    with FRAME_COND:
+                        if FRAME is not None and FRAME_SEQ != last:
+                            frame, seq = FRAME, FRAME_SEQ
+                        else:
+                            FRAME_COND.wait(timeout=1.0)
+                            continue
                     last = seq
                     self.wfile.write(b"--fmframe\r\nContent-Type: image/jpeg\r\n"
                                      b"Content-Length: " + str(len(frame)).encode() + b"\r\n\r\n")
@@ -344,6 +477,7 @@ class Handler(BaseHTTPRequestHandler):
 
 if __name__ == "__main__":
     detect_screen()
+    start_injector()
     start_capture()
     srv = ThreadingHTTPServer(("127.0.0.1", PORT), Handler)
     srv.daemon_threads = True

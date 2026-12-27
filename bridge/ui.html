@@ -66,7 +66,27 @@ img.onload = () => { dot.classList.add('on'); statusEl.textContent = 'live'; };
 img.onerror = () => { dot.classList.remove('on'); statusEl.textContent = 'reconnecting…';
   setTimeout(() => { img.src = '/stream?t=' + encodeURIComponent(TOKEN) + '&x=' + Date.now(); }, 1500); };
 
+// Input rides one WebSocket. The old path opened an HTTP request per event;
+// each cost a full tunnel round-trip (~230 ms), and the backlog of pending
+// moves and clicks fell seconds behind. A message on an open socket is
+// ordered and costs nothing, so a move leaves the browser the frame it happens.
+let ws = null, wsReady = false;
+function connectInput() {
+  try {
+    ws = new WebSocket((location.protocol === 'https:' ? 'wss://' : 'ws://') +
+      location.host + '/ws?t=' + encodeURIComponent(TOKEN));
+    ws.onopen = () => { wsReady = true; };
+    ws.onclose = () => { wsReady = false; setTimeout(connectInput, 1000); };
+    ws.onerror = () => { try { ws.close(); } catch (e) {} };
+  } catch (e) { wsReady = false; setTimeout(connectInput, 1000); }
+}
+connectInput();
+
 function send(ev) {
+  if (wsReady && ws && ws.readyState === 1) {
+    ws.send(JSON.stringify(ev));
+    return;
+  }
   fetch('/input', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', 'X-Token': TOKEN },
