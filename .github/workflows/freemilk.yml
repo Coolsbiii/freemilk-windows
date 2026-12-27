@@ -8,6 +8,9 @@ name: FreeMilk live session
 # FreeMilk ships arm64-only for macOS 26 and its API refuses non-app clients
 # (Apple DeviceCheck gate), so a native Windows build cannot sign in yet. This
 # is how the real app reaches a Windows PC today.
+#
+# If the macos-26 pool is saturated the job can fail before it ever gets a
+# runner; .github/workflows/retry.yml re-dispatches the session in that case.
 
 on:
   workflow_dispatch:
