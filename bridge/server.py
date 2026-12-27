@@ -20,10 +20,15 @@ PORT = int(os.environ.get("FM_PORT", "8080"))
 TOKEN = os.environ.get("FM_TOKEN", "")
 HELPER = os.environ.get("FM_INPUT", "/tmp/fminput")
 
+# screencapture itself takes ~0.15 s per shot, so this pause sets the fallback
+# rate (~3 fps). The ffmpeg path is preferred when it has screen permission.
+FALLBACK_FRAME_INTERVAL = 0.12
+
 FRAME = None
 FRAME_LOCK = threading.Lock()
 FRAME_SEQ = 0
 SCREEN = [1440, 900]
+CAPTURE = ["starting"]
 
 
 def log(*a):
@@ -145,6 +150,7 @@ def capture_ffmpeg(index):
 
 def capture_screencapture():
     log("capture via: screencapture loop")
+    CAPTURE[0] = "screencapture"
     tmp = "/tmp/fm_frame.jpg"
     while True:
         try:
@@ -155,12 +161,13 @@ def capture_screencapture():
                 store(data)
         except Exception as e:
             log("screencapture failed:", e)
-        time.sleep(0.4)
+        time.sleep(FALLBACK_FRAME_INTERVAL)
 
 
 def start_capture():
     idx = ffmpeg_screen_index()
     if idx is not None:
+        CAPTURE[0] = "ffmpeg"
         t = threading.Thread(target=capture_ffmpeg, args=(idx,), daemon=True)
         t.start()
         deadline = time.time() + 12
@@ -272,6 +279,7 @@ class Handler(BaseHTTPRequestHandler):
             with FRAME_LOCK:
                 size = len(FRAME) if FRAME else 0
             self.send_bytes(json.dumps({"ok": True, "screen": SCREEN,
+                                        "capture": CAPTURE[0],
                                         "frame": size, "seq": FRAME_SEQ}).encode(),
                             "application/json")
             return

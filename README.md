@@ -33,7 +33,11 @@ never the API, so it can wait as long as it needs.
 
 - The workflow is scheduled every 6 hours and each session stays alive 5½ hours,
   so one is almost always up: double-click the bat and you are in.
-- A new run replaces the old one (one Mac at a time).
+- A manual **Run workflow** replaces the live session at once; the scheduled run
+  waits in line and takes over when the current session ends, so it never cuts
+  someone off mid-build.
+- If the macOS runner pool is full a run can fail without ever starting a step;
+  `.github/workflows/retry.yml` re-dispatches until a Mac lands.
 - Ending a session early: cancel the run in the **Actions** tab.
 - GitHub disables a schedule after 60 days with no pushes to the repo; any push
   turns it back on.

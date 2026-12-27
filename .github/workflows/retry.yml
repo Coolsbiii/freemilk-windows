@@ -5,9 +5,9 @@ name: Keep a session coming
 # attempts". This workflow notices that kind of failure and asks for a new
 # session, so a Mac lands as soon as GitHub has one, with no one watching.
 #
-# Only the "never got a runner" case is retried (a run that lived >120 s is a
-# real failure and is left alone). It never stacks: if something is already
-# queued or running, it does nothing.
+# Only the "never got a runner" case is retried (the job recorded no step at
+# all); a run that executed steps failed for a real reason and is left alone.
+# It never stacks: if something is already queued or running, it does nothing.
 
 on:
   workflow_run:
@@ -29,11 +29,10 @@ jobs:
           RUN_ID: ${{ github.event.workflow_run.id }}
         run: |
           set -eu
-          dur=$(gh api "repos/$REPO/actions/runs/$RUN_ID" \
-            --jq '((.updated_at|fromdateiso8601) - (.run_started_at|fromdateiso8601)) | floor')
-          echo "failed run $RUN_ID lasted ${dur}s"
-          if [ "$dur" -lt 120 ]; then
-            echo "short failure - a real error, not queueing; leaving it for a human"
+          steps=$(gh api "repos/$REPO/actions/runs/$RUN_ID/jobs" --jq '[.jobs[].steps[]] | length')
+          echo "failed run $RUN_ID ran $steps step(s)"
+          if [ "$steps" -gt 0 ]; then
+            echo "a runner ran steps - a real failure, not queueing; leaving it"
             exit 0
           fi
           busy=$(gh api "repos/$REPO/actions/workflows/freemilk.yml/runs?per_page=10" \

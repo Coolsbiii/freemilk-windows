@@ -30,7 +30,10 @@ permissions:
 
 concurrency:
   group: freemilk-live
-  cancel-in-progress: true
+  # A manual run (or a push) replaces the live session at once. A scheduled run
+  # waits in line instead, so it takes over when the session ends rather than
+  # killing someone mid-build.
+  cancel-in-progress: ${{ github.event_name != 'schedule' }}
 
 jobs:
   mac:
@@ -70,6 +73,13 @@ jobs:
           /tmp/fminput trusted > /tmp/shots/trusted-before.txt 2>&1 || true
           cat /tmp/shots/trusted-before.txt
 
+      - name: Make sure ffmpeg is there
+        run: |
+          # ffmpeg's avfoundation capture is the smooth path; brew provides it
+          # when the runner image does not already carry it.
+          command -v ffmpeg || brew install --quiet ffmpeg || true
+          command -v ffmpeg || echo "no ffmpeg - bridge will fall back to screencapture frames"
+
       - name: Grant screen capture and accessibility
         run: |
           set -ux
@@ -78,6 +88,9 @@ jobs:
           sudo bash bridge/grant_tcc.sh /usr/sbin/screencapture || true
           sudo bash bridge/grant_tcc.sh /usr/bin/osascript || true
           sudo bash bridge/grant_tcc.sh /usr/bin/python3 || true
+          # Without its own grant ffmpeg's avfoundation capture yields nothing,
+          # and the bridge drops to the ~3 fps screencapture fallback.
+          sudo bash bridge/grant_tcc.sh "$(command -v ffmpeg)" || true
           sudo killall tccd 2>/dev/null || true
           sleep 3
           /tmp/fminput trusted > /tmp/shots/trusted-after.txt 2>&1 || true
@@ -92,9 +105,6 @@ jobs:
           sleep 3
           screencapture -x /tmp/shots/freemilk-1.png || true
           pgrep -fl FreeMilk || true
-
-      - name: Make sure ffmpeg is there
-        run: command -v ffmpeg || brew install --quiet ffmpeg || true
 
       - name: Start the web desktop
         run: |
