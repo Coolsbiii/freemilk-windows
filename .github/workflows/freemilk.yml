@@ -11,6 +11,9 @@ name: FreeMilk live session
 #
 # If the macos-26 pool is saturated the job can fail before it ever gets a
 # runner; .github/workflows/retry.yml re-dispatches the session in that case.
+#
+# Sign-in opens Chrome (Safari's web process paints blank white in this VM),
+# and text reaches web fields through the clipboard paste path in server.py.
 
 on:
   workflow_dispatch:
