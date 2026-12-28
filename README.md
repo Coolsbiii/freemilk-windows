@@ -12,9 +12,8 @@ account, with your own daily allowance.
 
 ## Use it
 
-1. Download three files from this repo into the same folder on your PC:
-   [windows/FreeMilk.bat](windows/FreeMilk.bat), [windows/FreeMilk.ps1](windows/FreeMilk.ps1)
-   and [windows/FreeMilkAgent.ps1](windows/FreeMilkAgent.ps1)
+1. Download two files from this repo into the same folder on your PC:
+   [windows/FreeMilk.bat](windows/FreeMilk.bat) and [windows/FreeMilk.ps1](windows/FreeMilk.ps1)
    (open the file, use *Download raw file*).
 2. Double-click `FreeMilk.bat`.
 3. Sign in to FreeMilk inside the window (Google, your own account).
@@ -45,32 +44,10 @@ never the API, so it can wait as long as it needs.
 - Sessions are ephemeral. Sign in each new session, and keep your work in
   GitHub or FreeMilk Drive — the Mac is wiped when its run ends.
 
-## Chat working on your PC
+## Control your PC from chat (MCP link)
 
-The chat on the Mac can run PowerShell on your PC — install mods, fetch files,
-read a folder, whatever the ticket needs.
-
-`FreeMilk.bat` starts `windows/FreeMilkAgent.ps1` hidden next to the window. The
-PC is behind NAT, so the agent dials out through the same tunnel: it long-polls
-`/win/poll`, runs each job with `powershell.exe` in your user profile (exit code,
-stdout and stderr capped, 60 s by default, 10 min max) and posts the result to
-`/win/result`. Commands come from `/win/exec`:
-
-```
-https://<tunnel>/win/exec?t=<token>&cmd=<url-encoded PowerShell>&timeout=<seconds>
-```
-
-The bar in the window shows `PC <name>` in green while the agent is connected.
-When a session is replaced and the tunnel changes, the agent re-reads the `live`
-release and follows the new link on its own. Stop it from Task Manager
-(`powershell.exe` running `FreeMilkAgent.ps1`); running `FreeMilk.bat` again
-while it is up is a no-op (named mutex). Its log is `%TEMP%\FreeMilk-agent.log`.
-
-## Giving FreeMilk an MCP link to your PC (second way)
-
-The PC can also host its own MCP server and let FreeMilk's Integrations tab
-reach it — no bridge, no browser, works with FreeMilk on the iPhone/iPad or in
-the streamed window:
+The PC hosts its own MCP server and FreeMilk's Integrations tab reaches it —
+no bridge, no browser, works from the iPhone/iPad and from the streamed window.
 
 1. Download `windows/FreeMilkPC.bat` and `windows/FreeMilkPC.ps1` into one folder.
 2. Double-click `FreeMilkPC.bat`. The first run downloads `cloudflared.exe`
@@ -80,12 +57,16 @@ the streamed window:
 4. In FreeMilk: **Integrations → Add MCP Server…**, paste the URL, leave the API
    key empty, Connect.
 
-Tools: `run` (PowerShell, 60 s default / 10 min max), `read_file`, `write_file`,
-`list_dir`, `screenshot` (primary screen as JPEG), `clipboard` (get/set).
+Tools: `shell` (PowerShell, 60 s default / 10 min max, cwd, exit code + both
+streams), `read_file`, `write_file` (overwrite or append), `list_dir` (recursive
+option), `screenshot` (primary screen as JPEG), `mouse` (move / click / double /
+right / scroll), `type_text` (clipboard paste, any unicode), `send_keys`
+(SendKeys syntax), `clipboard` (get/set), `open` (URL, file or folder).
+
 The listener binds 127.0.0.1 only and cloudflared dials out, so there is no
 inbound port and no firewall prompt. The token in the path is random per run;
-a new run means a new URL to paste. Ctrl+C stops both. Logs:
-`%TEMP%\fm-pc-tunnel.log`.
+a new run means a new URL to paste. Ctrl+C stops the listener, then the tunnel.
+Logs: `%TEMP%\fm-pc-tunnel.log`.
 
 ## Paste and drop
 
@@ -110,15 +91,13 @@ dispatches the workflow and waits for the link itself.
 | --- | --- |
 | `.github/workflows/freemilk.yml` | Boots `macos-26`, installs FreeMilk, launches it, starts the bridge, opens a Cloudflare tunnel, publishes the link to the `live` release |
 | `bridge/server.py` | Streams the Mac screen as MJPEG at 20 fps (ScreenCaptureKit helper first, ffmpeg fallback) and forwards input to CoreGraphics through one persistent `fminput serve` helper |
-| `bridge/winchan.py` | Job queue between the chat and the Windows PC agent (`/win/exec`, `/win/poll`, `/win/result`) |
 | `bridge/ui.html` | The browser desktop: input over a WebSocket (`/ws`), clipboard paste (Ctrl+V or the Paste button), file drop, letterbox-aware pointer mapping, key batching, fullscreen |
 | `bridge/input.swift` | CoreGraphics injector: pid-targeted keys, AX verification, clipboard paste |
 | `bridge/capture.swift` | ScreenCaptureKit capture helper: writes JPEG frames to stdout, fresher than ffmpeg's avfoundation screen input |
 | `bridge/grant_tcc.sh` | Grants Accessibility + Screen Recording (runners boot with SIP off) |
 | `bridge/keyboard_selftest.sh` | Proves which typing path works on that runner |
 | `windows/FreeMilk.bat`, `windows/FreeMilk.ps1` | The Windows launcher |
-| `windows/FreeMilkAgent.ps1` | The PC agent: polls the bridge and runs PowerShell jobs on this PC |
-| `windows/FreeMilkPC.bat`, `windows/FreeMilkPC.ps1` | Second way: a local MCP server on the PC behind a quick tunnel, added in Integrations |
+| `windows/FreeMilkPC.bat`, `windows/FreeMilkPC.ps1` | The PC's own MCP server behind a quick tunnel, added in Integrations |
 
 The live link lives in the `live` release as `url.txt`; its `updated_at` is when
 the session started.

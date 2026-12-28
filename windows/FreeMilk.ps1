@@ -95,19 +95,8 @@ function Open-Window($url) {
   Start-Process $url
 }
 
-# Arm the PC agent hidden beside the window: the chat on the Mac can then run
-# PowerShell here (see windows/FreeMilkAgent.ps1). Its mutex makes a second
-# launch a no-op, so calling this on every start is harmless.
-function Start-Agent($url) {
-  $script = Join-Path $PSScriptRoot 'FreeMilkAgent.ps1'
-  if (-not (Test-Path $script)) { return }
-  Start-Process powershell -WindowStyle Hidden -ArgumentList @(
-    '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', "`"$script`"", '-Link', "`"$url`"")
-}
-
 $live = Get-Live
 if (Test-Live $live) {
-  Start-Agent $live.Url
   Open-Window $live.Url
   exit 0
 }
@@ -129,7 +118,6 @@ while ((Get-Date) -lt $deadline) {
   $live = Get-Live
   # Accept only a session published after we asked for one (30 s slack for clocks).
   if ($live -and $live.Started -ge $askedAt.AddSeconds(-30) -and (Test-Live $live)) {
-    Start-Agent $live.Url
     Open-Window $live.Url
     exit 0
   }

@@ -1,27 +1,31 @@
-# FreeMilk PC link — an MCP server on this Windows PC, reachable from FreeMilk.
+# FreeMilk PC MCP — a small MCP server on this Windows PC, reachable from FreeMilk.
 #
-# Runs a small MCP server (streamable HTTP, JSON-RPC 2.0) on 127.0.0.1 and puts
-# a Cloudflare quick tunnel in front of it, so FreeMilk's Integrations tab can
-# add it like any remote MCP server. The URL carries a random token in its path
-# (/mcp/<token>), so only someone holding the URL can call the tools — no key
-# to paste into the add-server card.
+# One file, one double-click (FreeMilkPC.bat, next to it). It listens on
+# 127.0.0.1 and puts a Cloudflare quick tunnel in front, then prints an https
+# URL with a random token in its path (/mcp/<token>) — paste that into
+# FreeMilk: Integrations -> Add MCP Server... (no API key needed: the token is
+# in the URL). Keep the window open; Ctrl+C stops the server and the tunnel.
 #
-# Tools: run (PowerShell), read_file, write_file, list_dir, screenshot, clipboard.
-# Nothing listens on a public port: the tunnel dials out, the listener stays on
-# loopback. Ctrl+C stops both (listener first, then the tunnel).
+# Transport: streamable HTTP + JSON-RPC 2.0 (initialize, tools/list,
+# tools/call, ping, batches, SSE answer when the client asks for event-stream
+# only). Nothing listens on a public port: cloudflared dials out.
+#
+# Tools: shell, read_file, write_file, list_dir, screenshot, mouse, type_text,
+# send_keys, clipboard, open.
 
 param(
-  [int]$Port = 0,                     # 0 = let Windows pick a free loopback port
-  [int]$TunnelWaitSeconds = 40        # cloudflared usually publishes in 2-5 s
+  [int]$Port = 0,                    # 0 = let Windows pick a free loopback port
+  [int]$TunnelWaitSeconds = 40       # cloudflared usually publishes in 2-5 s
 )
 
 $ErrorActionPreference = 'Stop'
 $CloudflaredUrl = 'https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-windows-amd64.exe'
-$MaxBody = 4MB                      # JSON-RPC bodies only; screenshots go out, not in
-$MaxOut = 60000                     # chars of stdout kept per run
-$MaxErr = 20000                     # chars of stderr kept per run
-$ShotMaxWidth = 1440                # screenshot scaled down to at most this wide
-$ShotQuality = 72                   # JPEG quality for screenshots
+$MaxBody = 4MB                     # JSON-RPC bodies only; screenshots go out, not in
+$MaxOut = 60000                    # chars of stdout kept per shell call
+$MaxErr = 20000                    # chars of stderr kept per shell call
+$ShotMaxWidth = 1440               # screenshot scaled down to at most this wide
+$ListMax = 800                     # directory entries returned
+$Version = '2.0.0'
 
 # --- json -------------------------------------------------------------------
 Add-Type -AssemblyName System.Web.Extensions
@@ -29,7 +33,16 @@ $script:Ser = New-Object System.Web.Script.Serialization.JavaScriptSerializer
 # A 1080p JPEG screenshot is > 2 MB base64 and the default cap is 2 MB.
 $script:Ser.MaxJsonLength = 64MB
 $script:Token = ''
-$script:Tools = @()
+
+# Raw Win32 mouse so clicks reach games and non-.NET windows too.
+Add-Type -TypeDefinition @"
+using System;
+using System.Runtime.InteropServices;
+public static class FmMouse {
+    [DllImport("user32.dll")] public static extern bool SetCursorPos(int x, int y);
+    [DllImport("user32.dll")] public static extern void mouse_event(uint flags, uint dx, uint dy, int data, UIntPtr extra);
+}
+"@
 
 function New-Token {
   $b = New-Object byte[] 16
@@ -37,7 +50,9 @@ function New-Token {
   return (($b | ForEach-Object { $_.ToString('x2') }) -join '')
 }
 
-# --- tools ------------------------------------------------------------------
+# --- shell ------------------------------------------------------------------
+# One job as a child powershell. -EncodedCommand sidesteps every quoting rule,
+# so the command arrives byte-for-byte whatever quotes or unicode it holds.
 function Invoke-Ps([string]$cmd, [int]$timeout, [string]$cwd) {
   $script = "[Console]::OutputEncoding=[Text.Encoding]::UTF8`n" + $cmd
   $enc = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($script))
@@ -58,7 +73,7 @@ function Invoke-Ps([string]$cmd, [int]$timeout, [string]$cwd) {
   $null = $p.Start()
   $so = $p.StandardOutput.ReadToEndAsync()
   $se = $p.StandardError.ReadToEndAsync()
-  $code = 124                                   # timeout(1)'s code for "killed"
+  $code = 124                                    # timeout(1)'s code for "killed"
   if ($p.WaitForExit($timeout * 1000)) { $code = $p.ExitCode } else { try { $p.Kill() } catch { } }
   $out = ''; $err = ''
   if ($so.Wait(3000)) { try { $out = $so.Result } catch { } }
@@ -68,7 +83,7 @@ function Invoke-Ps([string]$cmd, [int]$timeout, [string]$cwd) {
   return @{ Code = $code; Out = $out; Err = $err }
 }
 
-function Tool-Run($a) {
+function Tool-Shell($a) {
   $cmd = [string]$a['command']
   if (-not $cmd.Trim()) { throw 'command is empty' }
   $timeout = 60
@@ -81,6 +96,7 @@ function Tool-Run($a) {
   return @{ content = @(@{ type = 'text'; text = $txt }) }
 }
 
+# --- files ------------------------------------------------------------------
 function Tool-ReadFile($a) {
   $p = [string]$a['path']
   if (-not $p) { throw 'path is required' }
@@ -109,7 +125,11 @@ function Tool-WriteFile($a) {
   if ($dir -and -not (Test-Path -LiteralPath $dir)) {
     $null = New-Item -ItemType Directory -Force -Path $dir
   }
-  [IO.File]::WriteAllText($full, $txt, [Text.UTF8Encoding]::new($false))
+  if ($a['append']) {
+    [IO.File]::AppendAllText($full, $txt, [Text.UTF8Encoding]::new($false))
+  } else {
+    [IO.File]::WriteAllText($full, $txt, [Text.UTF8Encoding]::new($false))
+  }
   $len = (Get-Item -LiteralPath $full).Length
   return @{ content = @(@{ type = 'text'; text = "wrote $len bytes to $full" }) }
 }
@@ -118,44 +138,100 @@ function Tool-ListDir($a) {
   $p = [string]$a['path']
   if (-not $p) { $p = $env:USERPROFILE }
   if (-not (Test-Path -LiteralPath $p)) { throw "no such path: $p" }
-  $items = @(Get-ChildItem -LiteralPath $p -Force |
-    Sort-Object @{ Expression = { -not $_.PSIsContainer } }, Name | Select-Object -First 500)
+  $gci = @{ LiteralPath = $p; Force = $true }
+  if ($a['recursive']) { $gci['Recurse'] = $true; $gci['Depth'] = 3 }
+  $items = @(Get-ChildItem @gci |
+    Sort-Object @{ Expression = { -not $_.PSIsContainer } }, FullName | Select-Object -First $ListMax)
   $lines = foreach ($i in $items) {
-    if ($i.PSIsContainer) { "dir        $($i.Name)\" }
-    else { '{0,10}  {1}' -f $i.Length, $i.Name }
+    $rel = $i.FullName.Substring((Resolve-Path -LiteralPath $p).Path.Length).TrimStart('\')
+    if ($i.PSIsContainer) { "dir        $rel\" }
+    else { '{0,10}  {1}' -f $i.Length, $rel }
   }
-  if ($items.Count -ge 500) { $lines += '[first 500 entries]' }
+  if ($items.Count -ge $ListMax) { $lines += "[first $ListMax entries]" }
   return @{ content = @(@{ type = 'text'; text = ($lines -join "`n") }) }
 }
 
+# --- screen -----------------------------------------------------------------
 function Tool-Screenshot($a) {
   Add-Type -AssemblyName System.Windows.Forms
   Add-Type -AssemblyName System.Drawing
   $b = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
   $maxW = $ShotMaxWidth
-  if ($a['width']) { $maxW = [Math]::Min(2000, [Math]::Max(320, [int]$a['width'])) }
-  $scale = [Math]::Min(1.0, $maxW / $b.Width)
-  $w = [int]($b.Width * $scale); $h = [int]($b.Height * $scale)
-  $bmp = New-Object System.Drawing.Bitmap $w, $h
-  $g = [System.Drawing.Graphics]::FromImage($bmp)
+  if ($a['width']) { $maxW = [Math]::Min(2560, [Math]::Max(320, [int]$a['width'])) }
+  $tmp = Join-Path $env:TEMP ('fm-shot-' + [guid]::NewGuid().ToString('n') + '.jpg')
+  $full = New-Object System.Drawing.Bitmap $b.Width, $b.Height
+  $g = [System.Drawing.Graphics]::FromImage($full)
   try {
-    $g.InterpolationMode = [System.Drawing.Drawing2D.InterpolationMode]::HighQualityBicubic
-    $g.CopyFromScreen($b.X, $b.Y, 0, 0, (New-Object System.Drawing.Size $w, $h))
-    $ms = New-Object System.IO.MemoryStream
-    $enc = [System.Drawing.Imaging.ImageCodecInfo]::GetImageEncoders() |
-      Where-Object { $_.MimeType -eq 'image/jpeg' } | Select-Object -First 1
-    $ep = New-Object System.Drawing.Imaging.EncoderParameters -ArgumentList @(1)
-    $ep.Param[0] = New-Object System.Drawing.Imaging.EncoderParameter -ArgumentList @(
-      [System.Drawing.Imaging.Encoder]::Quality, [long]$ShotQuality)
-    $bmp.Save($ms, $enc, $ep)
-    $b64 = [Convert]::ToBase64String($ms.ToArray())
-  } finally { $g.Dispose(); $bmp.Dispose() }
+    $g.CopyFromScreen($b.X, $b.Y, 0, 0, (New-Object System.Drawing.Size $b.Width, $b.Height))
+  } finally { $g.Dispose() }
+  $outW = $b.Width; $outH = $b.Height
+  if ($b.Width -gt $maxW) {
+    $outW = $maxW
+    $outH = [int]($b.Height * ($maxW / $b.Width))
+    $small = New-Object System.Drawing.Bitmap $outW, $outH
+    $g2 = [System.Drawing.Graphics]::FromImage($small)
+    try {
+      $g2.InterpolationMode = [System.Drawing.Drawing2D.InterpolationMode]::HighQualityBicubic
+      $g2.DrawImage($full, 0, 0, $outW, $outH)
+    } finally { $g2.Dispose(); $full.Dispose() }
+    $full = $small
+  }
+  try { $full.Save($tmp, [System.Drawing.Imaging.ImageFormat]::Jpeg) }
+  finally { $full.Dispose() }
+  $b64 = [Convert]::ToBase64String([IO.File]::ReadAllBytes($tmp))
+  Remove-Item -LiteralPath $tmp -ErrorAction SilentlyContinue
   return @{ content = @(
     @{ type = 'image'; mimeType = 'image/jpeg'; data = $b64 },
-    @{ type = 'text'; text = "screen $($b.Width)x$($b.Height) -> ${w}x${h} jpeg" }
+    @{ type = 'text'; text = "screen $($b.Width)x$($b.Height) -> ${outW}x${outH} jpeg" }
   ) }
 }
 
+# --- input ------------------------------------------------------------------
+function Tool-Mouse($a) {
+  $act = [string]$a['action']
+  if ($a.ContainsKey('x') -and $a.ContainsKey('y')) {
+    $null = [FmMouse]::SetCursorPos([int]$a['x'], [int]$a['y'])
+    Start-Sleep -Milliseconds 60
+  }
+  $zero = [UIntPtr]::Zero
+  switch ($act) {
+    'move'   { }
+    'click'  { [FmMouse]::mouse_event(2, 0, 0, 0, $zero); Start-Sleep -Milliseconds 40
+               [FmMouse]::mouse_event(4, 0, 0, 0, $zero) }
+    'double' { for ($i = 0; $i -lt 2; $i++) {
+                 [FmMouse]::mouse_event(2, 0, 0, 0, $zero); Start-Sleep -Milliseconds 30
+                 [FmMouse]::mouse_event(4, 0, 0, 0, $zero); Start-Sleep -Milliseconds 60 } }
+    'right'  { [FmMouse]::mouse_event(8, 0, 0, 0, $zero); Start-Sleep -Milliseconds 40
+               [FmMouse]::mouse_event(16, 0, 0, 0, $zero) }
+    'scroll' { $amount = 3
+               if ($a['amount']) { $amount = [Math]::Max(-25, [Math]::Min(25, [int]$a['amount'])) }
+               # One wheel notch is 120 units; positive scrolls up.
+               [FmMouse]::mouse_event(0x0800, 0, 0, ($amount * 120), $zero) }
+    default  { throw "unknown mouse action: $act (move, click, double, right, scroll)" }
+  }
+  return @{ content = @(@{ type = 'text'; text = "mouse $act ok" }) }
+}
+
+function Tool-TypeText($a) {
+  $t = [string]$a['text']
+  if (-not $t) { throw 'text is required' }
+  # Clipboard + Ctrl+V: reaches every app, unicode included, no key-layout games.
+  Set-Clipboard -Value $t
+  Start-Sleep -Milliseconds 120
+  $sh = New-Object -ComObject WScript.Shell
+  $sh.SendKeys('^v')
+  return @{ content = @(@{ type = 'text'; text = "typed $($t.Length) chars into the focused window" }) }
+}
+
+function Tool-SendKeys($a) {
+  $keys = [string]$a['keys']
+  if (-not $keys) { throw 'keys is required' }
+  $sh = New-Object -ComObject WScript.Shell
+  $sh.SendKeys($keys)
+  return @{ content = @(@{ type = 'text'; text = "sent keys: $keys" }) }
+}
+
+# --- misc -------------------------------------------------------------------
 function Tool-Clipboard($a) {
   if ([string]$a['action'] -eq 'set') {
     Set-Clipboard -Value ([string]$a['text'])
@@ -165,9 +241,17 @@ function Tool-Clipboard($a) {
   return @{ content = @(@{ type = 'text'; text = $t }) }
 }
 
+function Tool-Open($a) {
+  $t = [string]$a['target']
+  if (-not $t) { throw 'target is required' }
+  # URL, file or folder: whatever Explorer would open for it.
+  Start-Process $t
+  return @{ content = @(@{ type = 'text'; text = "opened $t" }) }
+}
+
 $script:Tools = @(
-  @{ name = 'run'
-     description = 'Run a PowerShell script on the Windows PC. Returns exit code, stdout and stderr. Working directory defaults to the user profile. Output is capped; use timeout_seconds for long downloads/builds (default 60, max 600).'
+  @{ name = 'shell'
+     description = 'Run a PowerShell script on the Windows PC. Returns exit code, stdout and stderr. Working directory defaults to the user profile. Output is capped; use timeout_seconds for long downloads/builds (default 60, max 600). This is the do-anything tool: files, downloads, processes, registry, anything.'
      inputSchema = @{ type = 'object'; properties = @{
          command = @{ type = 'string'; description = 'PowerShell script to run' }
          timeout_seconds = @{ type = 'integer'; description = 'Kill it after this many seconds (default 60, max 600)' }
@@ -180,34 +264,55 @@ $script:Tools = @(
          max_chars = @{ type = 'integer'; description = 'Bytes to read (default 60000, max 200000)' }
        }; required = @('path') } },
   @{ name = 'write_file'
-     description = 'Write a text file on the PC as UTF-8 (no BOM), creating parent folders. Overwrites an existing file.'
+     description = 'Write a text file on the PC as UTF-8 (no BOM), creating parent folders. Overwrites unless append is true.'
      inputSchema = @{ type = 'object'; properties = @{
          path = @{ type = 'string'; description = 'File path' }
-         content = @{ type = 'string'; description = 'Full file contents' }
+         content = @{ type = 'string'; description = 'Full file contents (or text to append)' }
+         append = @{ type = 'boolean'; description = 'Append instead of overwrite (default false)' }
        }; required = @('path', 'content') } },
   @{ name = 'list_dir'
-     description = 'List a folder on the PC: directories first, then files with sizes. First 500 entries.'
+     description = 'List a folder on the PC: directories first, then files with sizes. First 800 entries. recursive=true walks up to 3 levels deep.'
      inputSchema = @{ type = 'object'; properties = @{
          path = @{ type = 'string'; description = 'Folder path (default %USERPROFILE%)' }
+         recursive = @{ type = 'boolean'; description = 'Walk subfolders, 3 levels (default false)' }
        }; required = @() } },
   @{ name = 'screenshot'
      description = 'Capture the PC primary screen as a JPEG image. Fails when the desktop is locked.'
      inputSchema = @{ type = 'object'; properties = @{
-         width = @{ type = 'integer'; description = 'Max image width in pixels (default 1440, max 2000)' }
+         width = @{ type = 'integer'; description = 'Max image width in pixels (default 1440, max 2560)' }
        }; required = @() } },
+  @{ name = 'mouse'
+     description = 'Control the mouse. action move|click|double|right|scroll. Pass x and y (screen pixels) first to position the cursor; scroll uses amount (-25..25, positive is up).'
+     inputSchema = @{ type = 'object'; properties = @{
+         action = @{ type = 'string'; description = 'move, click, double, right or scroll' }
+         x = @{ type = 'integer'; description = 'Screen x in pixels (optional)' }
+         y = @{ type = 'integer'; description = 'Screen y in pixels (optional)' }
+         amount = @{ type = 'integer'; description = 'Scroll notches, -25..25 (positive up)' }
+       }; required = @('action') } },
+  @{ name = 'type_text'
+     description = 'Type text into whatever window has focus on the PC, via clipboard + Ctrl+V. Handles any unicode.'
+     inputSchema = @{ type = 'object'; properties = @{
+         text = @{ type = 'string'; description = 'Text to type' }
+       }; required = @('text') } },
+  @{ name = 'send_keys'
+     description = 'Send keystrokes to the focused window using SendKeys syntax: ^ ctrl, % alt, + shift, {ENTER}, {TAB}, {F4}, {ESC}, %{F4}, etc.'
+     inputSchema = @{ type = 'object'; properties = @{
+         keys = @{ type = 'string'; description = 'SendKeys string, e.g. {ENTER} or %{F4}' }
+       }; required = @('keys') } },
   @{ name = 'clipboard'
      description = 'Read or set the Windows clipboard text. action=get (default) returns it, action=set replaces it with text.'
      inputSchema = @{ type = 'object'; properties = @{
          action = @{ type = 'string'; description = 'get or set' }
          text = @{ type = 'string'; description = 'Text to put on the clipboard when action=set' }
-       }; required = @() } }
+       }; required = @() } },
+  @{ name = 'open'
+     description = 'Open a URL, file or folder on the PC with its default app (browser, Explorer, the game...).'
+     inputSchema = @{ type = 'object'; properties = @{
+         target = @{ type = 'string'; description = 'URL or path' }
+       }; required = @('target') } }
 )
 
 # --- mcp (JSON-RPC 2.0 over streamable HTTP) ---------------------------------
-function Tool-Result($res) {
-  return @{ content = @($res.content); isError = $false }
-}
-
 function Handle-One($m) {
   if (-not ($m -is [System.Collections.IDictionary])) {
     return @{ jsonrpc = '2.0'; id = $null; error = @{ code = -32700; message = 'parse error' } }
@@ -219,14 +324,14 @@ function Handle-One($m) {
   try {
     switch ($method) {
       'initialize' {
-        # Echo the client's protocol version: we only use base features.
+        # Echo the client's protocol version: only base features are used.
         $pv = '2025-03-26'
         if ($params -and $params['protocolVersion']) { $pv = [string]$params['protocolVersion'] }
         return @{ jsonrpc = '2.0'; id = $id; result = @{
             protocolVersion = $pv
             capabilities = @{ tools = @{} }
-            serverInfo = @{ name = 'freemilk-pc'; version = '1.0.0' }
-            instructions = 'Tools on a Windows PC. run does anything files do not cover.' } }
+            serverInfo = @{ name = 'freemilk-pc'; version = $Version }
+            instructions = 'Tools on a Windows PC: shell is the do-anything one; the rest are shortcuts for screen, mouse, keyboard and clipboard.' } }
       }
       'notifications/initialized' { return $null }
       'ping' { if ($hasId) { return @{ jsonrpc = '2.0'; id = $id; result = @{} } } return $null }
@@ -237,15 +342,19 @@ function Handle-One($m) {
         if ($params -and $params['arguments']) { $a = $params['arguments'] }
         try {
           switch ($name) {
-            'run'        { $res = Tool-Run $a }
+            'shell'      { $res = Tool-Shell $a }
             'read_file'  { $res = Tool-ReadFile $a }
             'write_file' { $res = Tool-WriteFile $a }
             'list_dir'   { $res = Tool-ListDir $a }
             'screenshot' { $res = Tool-Screenshot $a }
+            'mouse'      { $res = Tool-Mouse $a }
+            'type_text'  { $res = Tool-TypeText $a }
+            'send_keys'  { $res = Tool-SendKeys $a }
             'clipboard'  { $res = Tool-Clipboard $a }
+            'open'       { $res = Tool-Open $a }
             default      { throw "unknown tool: $name" }
           }
-          return @{ jsonrpc = '2.0'; id = $id; result = (Tool-Result $res) }
+          return @{ jsonrpc = '2.0'; id = $id; result = @{ content = @($res.content); isError = $false } }
         } catch {
           return @{ jsonrpc = '2.0'; id = $id; result = @{
               content = @(@{ type = 'text'; text = [string]$_.Exception.Message }); isError = $true } }
@@ -325,7 +434,7 @@ function Send-Response($stream, [int]$code, [string]$ctype, [byte[]]$body, [stri
 
 function Handle-Client($client) {
   $client.ReceiveTimeout = 15000
-  $client.SendTimeout = 15000
+  $client.SendTimeout = 30000
   $stream = $client.GetStream()
   $req = Read-Request $stream
   if (-not $req) { return }
@@ -335,12 +444,8 @@ function Handle-Client($client) {
     Send-Response $stream 404 'text/plain; charset=utf-8' ([Text.Encoding]::UTF8.GetBytes('not found'))
     return
   }
-  if ($req.Method -eq 'GET') {
-    # No server-initiated SSE stream; the spec has clients fall back to POST.
-    Send-Response $stream 405 'text/plain; charset=utf-8' ([Text.Encoding]::UTF8.GetBytes('POST json-rpc here')) "Allow: POST`r`n"
-    return
-  }
   if ($req.Method -ne 'POST') {
+    # No server-initiated SSE stream; the spec has clients fall back to POST.
     Send-Response $stream 405 'text/plain; charset=utf-8' ([Text.Encoding]::UTF8.GetBytes('POST json-rpc here')) "Allow: POST`r`n"
     return
   }
@@ -415,9 +520,10 @@ $mcpUrl = "$url/mcp/$($script:Token)"
 $urlFile = Join-Path $env:LOCALAPPDATA 'FreeMilk\pc-url.txt'
 try { Set-Content -LiteralPath $urlFile -Value $mcpUrl -Encoding ASCII } catch { }
 Write-Host ''
-Write-Host 'FreeMilk PC link is up. In FreeMilk: Integrations -> Add MCP Server..., paste:'
+Write-Host 'FreeMilk PC MCP is up. In FreeMilk: Integrations -> Add MCP Server..., paste:'
 Write-Host "  $mcpUrl"
 Write-Host "(already on the clipboard and saved in $urlFile; no API key needed)"
+Write-Host "Tools: $((($script:Tools | ForEach-Object { $_.name }) -join ', '))"
 Write-Host 'Keep this window open. Ctrl+C stops the server and the tunnel.'
 try { Set-Clipboard -Value $mcpUrl } catch { }
 

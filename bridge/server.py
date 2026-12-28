@@ -18,8 +18,6 @@ import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlparse
 
-import winchan
-
 HERE = os.path.dirname(os.path.abspath(__file__))
 PORT = int(os.environ.get("FM_PORT", "8080"))
 TOKEN = os.environ.get("FM_TOKEN", "")
@@ -519,24 +517,6 @@ class Handler(BaseHTTPRequestHandler):
                 return
             self.send_bytes(page.replace(b"__TOKEN__", TOKEN.encode()), "text/html; charset=utf-8")
             return
-        if path == "/win/status":
-            if not self.authorized():
-                self.send_bytes(b"no", "text/plain", 403)
-                return
-            self.send_bytes(jbytes(winchan.status()), "application/json")
-            return
-        if path == "/win/poll":
-            # The Windows agent hangs here: it leaves with a job, or with {}.
-            if not self.authorized():
-                self.send_bytes(b"no", "text/plain", 403)
-                return
-            qs = parse_qs(urlparse(self.path).query)
-            job = winchan.take(qs.get("h", [""])[0][:64], winchan.WAIT)
-            self.send_bytes(jbytes(job or {}), "application/json")
-            return
-        if path == "/win/exec":
-            self.send_win_exec()
-            return
         if path == "/stream":
             if not self.authorized():
                 self.send_bytes(b"no", "text/plain", 403)
@@ -562,60 +542,6 @@ class Handler(BaseHTTPRequestHandler):
             except Exception:
                 return
         self.send_bytes(b"not found", "text/plain", 404)
-
-    def send_win_exec(self):
-        """Run a PowerShell command on the PC and return what it printed."""
-        if not self.authorized():
-            self.send_bytes(b"no", "text/plain", 403)
-            return
-        qs = parse_qs(urlparse(self.path).query)
-        cmd = qs.get("cmd", [""])[0]
-        if not cmd.strip():
-            self.send_bytes(jbytes({"ok": False, "error": "empty cmd"}), "application/json")
-            return
-        if len(cmd) > winchan.CMD_MAX:
-            self.send_bytes(jbytes({"ok": False,
-                                    "error": "cmd over %d chars" % winchan.CMD_MAX}),
-                            "application/json")
-            return
-        try:
-            timeout = int(qs.get("timeout", [str(winchan.EXEC_DEFAULT)])[0])
-        except ValueError:
-            timeout = winchan.EXEC_DEFAULT
-        timeout = max(1, min(winchan.EXEC_MAX, timeout))
-        jid = winchan.submit(cmd, timeout)
-        if not jid:
-            self.send_bytes(jbytes({"ok": False, "error": "queue full"}), "application/json")
-            return
-        # The agent needs the job's own runtime plus a little to post it back.
-        res = winchan.wait(jid, timeout + 10)
-        if res is None:
-            winchan.cancel(jid)
-            self.send_bytes(jbytes({"ok": False, "error": "no answer from the PC agent"}),
-                            "application/json")
-            return
-        res["ok"] = res.get("code") == 0
-        self.send_bytes(jbytes(res), "application/json")
-
-    def post_win_result(self):
-        """The PC agent reporting a finished job."""
-        if not self.authorized():
-            self.send_bytes(b"no", "text/plain", 403)
-            return
-        try:
-            n = int(self.headers.get("Content-Length", "0"))
-            data = json.loads(self.rfile.read(min(n, winchan.BODY_MAX)) or b"{}")
-            jid = str(data.get("id", ""))
-            try:
-                code = int(data.get("code", -1))
-            except (TypeError, ValueError):
-                code = -1
-            winchan.finish(jid, {"code": code,
-                                 "out": str(data.get("out", ""))[:winchan.OUT_MAX],
-                                 "err": str(data.get("err", ""))[:winchan.OUT_MAX]})
-        except Exception as e:
-            log("win result error:", e)
-        self.send_bytes(b'{"ok":true}', "application/json")
 
     def post_drop(self):
         """A file dragged from Windows: streamed into Downloads on the Mac, never held in memory."""
@@ -669,9 +595,6 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_POST(self):
         path = urlparse(self.path).path
-        if path == "/win/result":
-            self.post_win_result()
-            return
         if path == "/drop":
             self.post_drop()
             return
