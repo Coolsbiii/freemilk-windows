@@ -170,10 +170,13 @@ case "paste", "paste64":
     pb.clearContents()
     pb.setString(s, forType: .string)
     usleep(80_000)
+    // postKey (pid + HID tap), not postOnce: a long-lived `serve` helper's idea
+    // of the frontmost app can be stale, and on the runner a pid-only Cmd+V to
+    // Chrome's field was dropped. Verified on the live session: one paste.
     for down in [true, false] {
         let e = CGEvent(keyboardEventSource: src, virtualKey: 9, keyDown: down)
         e?.flags = CGEventFlags(rawValue: 1 << 20)
-        postOnce(e)
+        postKey(e)
     }
     print("pasted")
 
