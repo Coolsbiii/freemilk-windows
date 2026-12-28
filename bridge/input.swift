@@ -35,6 +35,19 @@ func postOnce(_ e: CGEvent?) {
     else { e.post(tap: .cghidEventTap) }
 }
 
+/// Put `s` on the clipboard and press Cmd+V once, through the frontmost app's pid.
+func pasteAndPress(_ s: String) {
+    let pb = NSPasteboard.general
+    pb.clearContents()
+    pb.setString(s, forType: .string)
+    usleep(80_000)
+    for down in [true, false] {
+        let e = CGEvent(keyboardEventSource: src, virtualKey: 9, keyDown: down)
+        e?.flags = CGEventFlags(rawValue: 1 << 20)
+        postOnce(e)
+    }
+}
+
 func focusedElement() -> AXUIElement? {
     guard let pid = frontApp()?.processIdentifier else { return nil }
     let app = AXUIElementCreateApplication(pid)
@@ -159,15 +172,14 @@ case "type":
 case "paste":
     // Clipboard + Cmd+V through the pid, for long text and stubborn fields.
     let s = a.count > 2 ? a[2] : ""
-    let pb = NSPasteboard.general
-    pb.clearContents()
-    pb.setString(s, forType: .string)
-    usleep(80_000)
-    for down in [true, false] {
-        let e = CGEvent(keyboardEventSource: src, virtualKey: 9, keyDown: down)
-        e?.flags = CGEventFlags(rawValue: 1 << 20)
-        postOnce(e)
-    }
+    pasteAndPress(s)
+    print("pasted")
+
+case "clip":
+    // The Windows clipboard, which can be a megabyte: it arrives on stdin, clear of argv's size limit.
+    let s = String(data: FileHandle.standardInput.readDataToEndOfFile(), encoding: .utf8) ?? ""
+    guard !s.isEmpty else { print("empty"); exit(0) }
+    pasteAndPress(s)
     print("pasted")
 
 default:

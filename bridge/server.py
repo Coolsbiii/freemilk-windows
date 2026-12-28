@@ -29,6 +29,14 @@ CAPTURE_MODE = os.environ.get("FM_CAPTURE", "auto")
 # rate (~3 fps). The ffmpeg path is preferred when it has screen permission.
 FALLBACK_FRAME_INTERVAL = 0.12
 
+# Where a file dragged from Windows lands on the Mac, and the caps these paths share:
+# Cloudflare takes a 100 MB request body, and a paste travels as one JSON string.
+DOWNLOADS = os.environ.get("FM_DOWNLOADS", os.path.expanduser("~/Downloads"))
+DROP_CAP = 100 * 1024 * 1024
+CLIP_CAP = 1024 * 1024
+CLIP_BODY_CAP = 8 * 1024 * 1024
+NAME_PARTS = 16  # a dragged tree's path is cut to this many parts, never unbounded
+
 FRAME = None
 FRAME_LOCK = threading.Lock()
 FRAME_SEQ = 0
@@ -195,9 +203,9 @@ def inject(args):
         log("inject failed:", e)
 
 
-def inject_wait(args, timeout=8):
+def inject_wait(args, timeout=8, text=None):
     try:
-        p = subprocess.run([HELPER] + [str(x) for x in args],
+        p = subprocess.run([HELPER] + [str(x) for x in args], input=text,
                            capture_output=True, text=True, timeout=timeout)
         return (p.stdout or "").strip(), (p.stderr or "").strip()
     except Exception as e:
@@ -262,6 +270,34 @@ def handle_input(ev):
 def jbytes(obj):
     # Windows output can carry bytes UTF-8 has no shape for; replace, not crash.
     return json.dumps(obj, ensure_ascii=False).encode("utf-8", "replace")
+
+
+def drop_parts(rel):
+    """The dropped path as parts that stay inside Downloads: no .., no absolute, no control bytes."""
+    out = []
+    for part in rel.replace("\\", "/").split("/"):
+        if part in ("", ".", ".."):
+            continue
+        clean = re.sub(r'[\x00-\x1f<>:"|?*]', "_", part).strip()
+        if clean:
+            out.append(clean[:200])
+    return out[:NAME_PARTS]
+
+
+def drop_target(folder, parts):
+    """Downloads/<parts>, numbered the way Finder does when something is already there."""
+    base = os.path.join(folder, *parts[:-1])
+    name = parts[-1]
+    stem, dot, ext = name.rpartition(".")
+    if not dot:
+        stem, ext = name, ""
+    suffix = ("." + ext) if dot else ""
+    target = os.path.join(base, name)
+    n = 2
+    while os.path.exists(target) and n < 1000:
+        target = os.path.join(base, "%s (%d)%s" % (stem, n, suffix))
+        n += 1
+    return target
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -404,10 +440,99 @@ class Handler(BaseHTTPRequestHandler):
             log("win result error:", e)
         self.send_bytes(b'{"ok":true}', "application/json")
 
+    def read_json(self, most):
+        """The body as JSON, bounded: a body over `most` bytes isn't read at all."""
+        try:
+            n = int(self.headers.get("Content-Length", "0") or 0)
+        except ValueError:
+            n = 0
+        if n <= 0 or n > most:
+            return {}
+        try:
+            return json.loads(self.rfile.read(n) or b"{}")
+        except ValueError:
+            return {}
+
+    def post_clip(self):
+        """The text on the Windows clipboard: onto the Mac's clipboard, then Cmd+V."""
+        if not self.authorized():
+            self.send_bytes(b"no", "text/plain", 403)
+            return
+        text = str(self.read_json(CLIP_BODY_CAP).get("s", ""))
+        if not text:
+            self.send_bytes(jbytes({"ok": False, "error": "the clipboard is empty"}), "application/json")
+            return
+        if len(text.encode("utf-8", "replace")) > CLIP_CAP:
+            self.send_bytes(jbytes({"ok": False, "error": "over the 1 MB paste cap"}), "application/json")
+            return
+        out, err = inject_wait(["clip"], text=text)
+        if out == "pasted":
+            self.send_bytes(b'{"ok":true}', "application/json")
+            return
+        log("clip:", out or err or "(no output)")
+        self.send_bytes(jbytes({"ok": False, "error": "the Mac helper did not paste: " + (out or err or "no output")}),
+                        "application/json")
+
+    def post_drop(self):
+        """A file dragged from Windows: streamed into Downloads on the Mac, never held in memory."""
+        if not self.authorized():
+            self.send_bytes(b"no", "text/plain", 403)
+            return
+        qs = parse_qs(urlparse(self.path).query)
+        parts = drop_parts(qs.get("path", [""])[0])
+        if not parts:
+            self.send_bytes(jbytes({"ok": False, "error": "no file name came with it"}), "application/json")
+            return
+        try:
+            length = int(self.headers.get("Content-Length", "0") or 0)
+        except ValueError:
+            length = 0
+        if length <= 0:
+            self.send_bytes(jbytes({"ok": False, "error": "empty upload"}), "application/json")
+            return
+        if length > DROP_CAP:
+            self.send_bytes(jbytes({"ok": False, "error": "over the 100 MB cap"}), "application/json")
+            return
+        target = drop_target(DOWNLOADS, parts)
+        temp = target + ".part"
+        got = 0
+        try:
+            os.makedirs(os.path.dirname(target), exist_ok=True)
+            with open(temp, "wb") as f:
+                while got < length:
+                    chunk = self.rfile.read(min(262144, length - got))
+                    if not chunk:
+                        break
+                    f.write(chunk)
+                    got += len(chunk)
+            if got != length:
+                os.remove(temp)
+                self.send_bytes(jbytes({"ok": False, "error": "upload stopped at %d of %d bytes" % (got, length)}),
+                                "application/json")
+                return
+            os.replace(temp, target)
+        except Exception as e:
+            log("drop failed:", e)
+            try:
+                os.remove(temp)
+            except OSError:
+                pass
+            self.send_bytes(jbytes({"ok": False, "error": str(e)}), "application/json")
+            return
+        shown = "~/Downloads/" + "/".join(os.path.relpath(target, DOWNLOADS).split(os.sep))
+        log("drop:", shown, length, "bytes")
+        self.send_bytes(jbytes({"ok": True, "path": shown}), "application/json")
+
     def do_POST(self):
         path = urlparse(self.path).path
         if path == "/win/result":
             self.post_win_result()
+            return
+        if path == "/clip":
+            self.post_clip()
+            return
+        if path == "/drop":
+            self.post_drop()
             return
         if path != "/input":
             self.send_bytes(b"not found", "text/plain", 404)
