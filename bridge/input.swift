@@ -23,16 +23,12 @@ func frontApp() -> NSRunningApplication? { NSWorkspace.shared.frontmostApplicati
 
 func postKey(_ e: CGEvent?) {
     guard let e = e else { return }
-    if let pid = frontApp()?.processIdentifier { e.postToPid(pid) }
+    // HID tap only, once. Posting to the frontmost app's pid as well doubled
+    // every key in Chromium ("xx" for "x", the clipboard pasted twice) once
+    // the pid lookup was right; a long-lived helper cannot be trusted to get
+    // that pid right anyway (a pid-only Cmd+V was dropped). The HID tap
+    // reaches whatever is really in front, like a hardware key press.
     e.post(tap: .cghidEventTap)
-}
-
-/// One delivery only. Chromium takes both the pid-posted and the HID event, so
-/// a Cmd+V sent through postKey pastes twice ("aabcc" for "abc").
-func postOnce(_ e: CGEvent?) {
-    guard let e = e else { return }
-    if let pid = frontApp()?.processIdentifier { e.postToPid(pid) }
-    else { e.post(tap: .cghidEventTap) }
 }
 
 func focusedElement() -> AXUIElement? {
@@ -170,9 +166,8 @@ case "paste", "paste64":
     pb.clearContents()
     pb.setString(s, forType: .string)
     usleep(80_000)
-    // postKey (pid + HID tap), not postOnce: a long-lived `serve` helper's idea
-    // of the frontmost app can be stale, and on the runner a pid-only Cmd+V to
-    // Chrome's field was dropped. Verified on the live session: one paste.
+    // postKey = one HID-tap delivery: pid-only was dropped in Chrome, and
+    // pid + HID pasted the clipboard twice on the live session.
     for down in [true, false] {
         let e = CGEvent(keyboardEventSource: src, virtualKey: 9, keyDown: down)
         e?.flags = CGEventFlags(rawValue: 1 << 20)
