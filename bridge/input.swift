@@ -13,7 +13,7 @@ import AppKit
 
 let src = CGEventSource(stateID: .combinedSessionState)
 let hid = CGEventSource(stateID: .hidSystemState)
-let a = CommandLine.arguments
+var a = CommandLine.arguments
 
 func num(_ i: Int) -> Double { i < a.count ? (Double(a[i]) ?? 0) : 0 }
 func pt(_ x: Int, _ y: Int) -> CGPoint { CGPoint(x: num(x), y: num(y)) }
@@ -23,29 +23,12 @@ func frontApp() -> NSRunningApplication? { NSWorkspace.shared.frontmostApplicati
 
 func postKey(_ e: CGEvent?) {
     guard let e = e else { return }
-    if let pid = frontApp()?.processIdentifier { e.postToPid(pid) }
+    // HID tap only, once. Posting to the frontmost app's pid as well doubled
+    // every key in Chromium ("xx" for "x", the clipboard pasted twice) once
+    // the pid lookup was right; a long-lived helper cannot be trusted to get
+    // that pid right anyway (a pid-only Cmd+V was dropped). The HID tap
+    // reaches whatever is really in front, like a hardware key press.
     e.post(tap: .cghidEventTap)
-}
-
-/// One delivery only. Chromium takes both the pid-posted and the HID event, so
-/// a Cmd+V sent through postKey pastes twice ("aabcc" for "abc").
-func postOnce(_ e: CGEvent?) {
-    guard let e = e else { return }
-    if let pid = frontApp()?.processIdentifier { e.postToPid(pid) }
-    else { e.post(tap: .cghidEventTap) }
-}
-
-/// Put `s` on the clipboard and press Cmd+V once, through the frontmost app's pid.
-func pasteAndPress(_ s: String) {
-    let pb = NSPasteboard.general
-    pb.clearContents()
-    pb.setString(s, forType: .string)
-    usleep(80_000)
-    for down in [true, false] {
-        let e = CGEvent(keyboardEventSource: src, virtualKey: 9, keyDown: down)
-        e?.flags = CGEventFlags(rawValue: 1 << 20)
-        postOnce(e)
-    }
 }
 
 func focusedElement() -> AXUIElement? {
@@ -85,6 +68,7 @@ func unicodeEvent(_ s: String, down: Bool) -> CGEvent? {
     return e
 }
 
+func dispatch(_ a: [String]) {
 let cmd = a.count > 1 ? a[1] : ""
 
 switch cmd {
@@ -169,20 +153,46 @@ case "type":
     if after == had { print("nochange"); exit(3) }
     print("typed")
 
-case "paste":
+case "paste", "paste64":
     // Clipboard + Cmd+V through the pid, for long text and stubborn fields.
-    let s = a.count > 2 ? a[2] : ""
-    pasteAndPress(s)
-    print("pasted")
-
-case "clip":
-    // The Windows clipboard, which can be a megabyte: it arrives on stdin, clear of argv's size limit.
-    let s = String(data: FileHandle.standardInput.readDataToEndOfFile(), encoding: .utf8) ?? ""
-    guard !s.isEmpty else { print("empty"); exit(0) }
-    pasteAndPress(s)
+    // `paste64` carries the text base64-encoded: `serve` mode splits its lines
+    // on spaces, and base64 has none.
+    var s = a.count > 2 ? a[2] : ""
+    if cmd == "paste64" {
+        s = String(data: Data(base64Encoded: s) ?? Data(), encoding: .utf8) ?? ""
+    }
+    if s.isEmpty { print("empty"); break }
+    let pb = NSPasteboard.general
+    pb.clearContents()
+    pb.setString(s, forType: .string)
+    usleep(80_000)
+    // postKey = one HID-tap delivery: pid-only was dropped in Chrome, and
+    // pid + HID pasted the clipboard twice on the live session.
+    for down in [true, false] {
+        let e = CGEvent(keyboardEventSource: src, virtualKey: 9, keyDown: down)
+        e?.flags = CGEventFlags(rawValue: 1 << 20)
+        postKey(e)
+    }
     print("pasted")
 
 default:
     FileHandle.standardError.write(Data("unknown command\n".utf8))
     exit(2)
 }
+}
+
+if a.count > 1 && a[1] == "serve" {
+    // Persistent mode: one command per line on stdin, so the bridge posts mouse
+    // moves without starting a new process for every event. `a` is the shared
+    // argument list the parsers read, so replace it before each command.
+    while let line = readLine() {
+        let parts = line.split(separator: " ").map(String.init)
+        if parts.isEmpty { continue }
+        // Keep argv's layout (program name at index 0): the cases read a[1..4].
+        a = ["serve"] + parts
+        dispatch(a)
+    }
+    exit(0)
+}
+
+dispatch(a)

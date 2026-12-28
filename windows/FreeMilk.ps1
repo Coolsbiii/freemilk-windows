@@ -39,7 +39,11 @@ function Get-Live {
   try {
     $res = Invoke-WebRequest -UseBasicParsing -TimeoutSec 10 -Uri "$LinkUrl`?v=$bust"
   } catch { return $null }
-  $lines = @($res.Content -split "`r?`n" | Where-Object { $_.Trim() })
+  # Windows PowerShell 5.1 returns application/octet-stream bodies as bytes;
+  # decode before splitting or the link reads as "104 116 116 ...".
+  $raw = $res.Content
+  if ($raw -is [byte[]]) { $raw = [System.Text.Encoding]::UTF8.GetString($raw) }
+  $lines = @($raw -split "`r?`n" | Where-Object { $_.Trim() })
   if ($lines.Count -lt 1) { return $null }
   $started = 0L
   if ($lines.Count -ge 2 -and [long]::TryParse($lines[1].Trim(), [ref]$started)) {
