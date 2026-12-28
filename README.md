@@ -66,6 +66,27 @@ release and follows the new link on its own. Stop it from Task Manager
 (`powershell.exe` running `FreeMilkAgent.ps1`); running `FreeMilk.bat` again
 while it is up is a no-op (named mutex). Its log is `%TEMP%\FreeMilk-agent.log`.
 
+## Giving FreeMilk an MCP link to your PC (second way)
+
+The PC can also host its own MCP server and let FreeMilk's Integrations tab
+reach it — no bridge, no browser, works with FreeMilk on the iPhone/iPad or in
+the streamed window:
+
+1. Download `windows/FreeMilkPC.bat` and `windows/FreeMilkPC.ps1` into one folder.
+2. Double-click `FreeMilkPC.bat`. The first run downloads `cloudflared.exe`
+   (~35 MB) into `%LOCALAPPDATA%\FreeMilk\`; every run after is instant.
+3. It prints a URL like `https://xxxx.trycloudflare.com/mcp/<token>` and puts it
+   on the clipboard.
+4. In FreeMilk: **Integrations → Add MCP Server…**, paste the URL, leave the API
+   key empty, Connect.
+
+Tools: `run` (PowerShell, 60 s default / 10 min max), `read_file`, `write_file`,
+`list_dir`, `screenshot` (primary screen as JPEG), `clipboard` (get/set).
+The listener binds 127.0.0.1 only and cloudflared dials out, so there is no
+inbound port and no firewall prompt. The token in the path is random per run;
+a new run means a new URL to paste. Ctrl+C stops both. Logs:
+`%TEMP%\fm-pc-tunnel.log`.
+
 ## Starting a session from the launcher (optional)
 
 To have `FreeMilk.bat` press Run workflow for you, give it a GitHub token:
@@ -87,6 +108,7 @@ dispatches the workflow and waits for the link itself.
 | `bridge/keyboard_selftest.sh` | Proves which typing path works on that runner |
 | `windows/FreeMilk.bat`, `windows/FreeMilk.ps1` | The Windows launcher |
 | `windows/FreeMilkAgent.ps1` | The PC agent: polls the bridge and runs PowerShell jobs on this PC |
+| `windows/FreeMilkPC.bat`, `windows/FreeMilkPC.ps1` | Second way: a local MCP server on the PC behind a quick tunnel, added in Integrations |
 
 The live link lives in the `live` release as `url.txt`; its `updated_at` is when
 the session started.
