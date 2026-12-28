@@ -157,9 +157,15 @@ case "type":
     if after == had { print("nochange"); exit(3) }
     print("typed")
 
-case "paste":
+case "paste", "paste64":
     // Clipboard + Cmd+V through the pid, for long text and stubborn fields.
-    let s = a.count > 2 ? a[2] : ""
+    // `paste64` carries the text base64-encoded: `serve` mode splits its lines
+    // on spaces, and base64 has none.
+    var s = a.count > 2 ? a[2] : ""
+    if cmd == "paste64" {
+        s = String(data: Data(base64Encoded: s) ?? Data(), encoding: .utf8) ?? ""
+    }
+    if s.isEmpty { print("empty"); break }
     let pb = NSPasteboard.general
     pb.clearContents()
     pb.setString(s, forType: .string)

@@ -40,7 +40,7 @@
   <div>
     <h1>FreeMilk on a real Mac</h1>
     <p>The genuine app, running on Apple silicon. Click below, then use it exactly as you would locally —
-       mouse, wheel, and keyboard all reach the Mac.</p>
+       mouse, wheel, keyboard and Ctrl+V paste all reach the Mac.</p>
     <button id="go">Connect</button>
   </div>
 </div>
@@ -49,6 +49,7 @@
   <span class="dot" id="dot"></span>
   <span id="status">connecting…</span>
   <button id="keys" title="Send keyboard to the Mac">⌨ Keyboard</button>
+  <button id="paste" title="Paste your clipboard into the Mac's focused field">📋 Paste</button>
   <button id="fit" title="Toggle 1:1 pixels">1:1</button>
   <button id="fs" title="Fullscreen">⛶</button>
 </div>
@@ -94,6 +95,25 @@ function send(ev) {
     keepalive: true
   }).catch(() => {});
 }
+
+// Clipboard: Ctrl+V in this window sends your PC clipboard to the Mac and
+// pastes it into the field that is focused there. The hidden textarea keeps
+// the keyboard focus, so the browser's paste event lands here with the text.
+let flashTimer = null;
+function flash(msg) {
+  statusEl.textContent = msg;
+  clearTimeout(flashTimer);
+  flashTimer = setTimeout(() => { if (dot.classList.contains('on')) statusEl.textContent = 'live'; }, 1600);
+}
+document.addEventListener('paste', (e) => {
+  const cd = e.clipboardData || window.clipboardData;
+  const text = cd ? (cd.getData('text/plain') || cd.getData('text') || '') : '';
+  if (!text) return;
+  e.preventDefault();
+  flushText();   // typed characters that are still batching go first
+  send({ t: 'paste', s: text });
+  flash('pasted ✓');
+});
 
 // Map a pointer position over the letterboxed image to 0..1 of the Mac screen.
 function norm(e) {
@@ -180,6 +200,10 @@ kbd.addEventListener('keydown', (e) => {
 
   if (e.key === 'Meta' || e.key === 'Control' || e.key === 'Alt' || e.key === 'Shift') return;
 
+  // Ctrl+V (Windows) / Cmd+V: do not forward it as a key. Letting the browser
+  // fire `paste` hands us the PC clipboard text, which goes to the Mac as a paste.
+  if ((e.ctrlKey || e.metaKey) && !e.altKey && (e.key === 'v' || e.key === 'V')) return;
+
   if (SPECIAL[e.key] !== undefined) {
     e.preventDefault();
     flushText();
@@ -207,6 +231,16 @@ kbd.addEventListener('blur', flushText);
 
 img.addEventListener('pointerdown', focusKeys);
 document.getElementById('keys').onclick = focusKeys;
+document.getElementById('paste').onclick = async () => {
+  focusKeys();
+  try {
+    const text = await navigator.clipboard.readText();
+    if (text) { flushText(); send({ t: 'paste', s: text }); flash('pasted ✓'); }
+    else flash('clipboard is empty');
+  } catch (err) {
+    flash('allow clipboard access, or press Ctrl+V here');
+  }
+};
 document.getElementById('go').onclick = () => { hint.style.display = 'none'; focusKeys(); };
 document.getElementById('fit').onclick = () => {
   const on = img.style.maxWidth === 'none';

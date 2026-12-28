@@ -57,9 +57,10 @@ dispatches the workflow and waits for the link itself.
 | Path | What it is |
 | --- | --- |
 | `.github/workflows/freemilk.yml` | Boots `macos-26`, installs FreeMilk, launches it, starts the bridge, opens a Cloudflare tunnel, publishes the link to the `live` release |
-| `bridge/server.py` | Streams the Mac screen as MJPEG at 15 fps and forwards input to CoreGraphics through one persistent `fminput serve` helper |
-| `bridge/ui.html` | The browser desktop: input over a WebSocket (`/ws`), letterbox-aware pointer mapping, key batching, fullscreen |
+| `bridge/server.py` | Streams the Mac screen as MJPEG at 20 fps (ScreenCaptureKit helper first, ffmpeg fallback) and forwards input to CoreGraphics through one persistent `fminput serve` helper |
+| `bridge/ui.html` | The browser desktop: input over a WebSocket (`/ws`), clipboard paste (Ctrl+V or the Paste button), letterbox-aware pointer mapping, key batching, fullscreen |
 | `bridge/input.swift` | CoreGraphics injector: pid-targeted keys, AX verification, clipboard paste |
+| `bridge/capture.swift` | ScreenCaptureKit capture helper: writes JPEG frames to stdout, fresher than ffmpeg's avfoundation screen input |
 | `bridge/grant_tcc.sh` | Grants Accessibility + Screen Recording (runners boot with SIP off) |
 | `bridge/keyboard_selftest.sh` | Proves which typing path works on that runner |
 | `windows/FreeMilk.bat`, `windows/FreeMilk.ps1` | The Windows launcher |
@@ -70,7 +71,7 @@ the session started.
 ## Limits
 
 - One Mac at a time, ~5½ hours per session, wiped when the run ends.
-- Screen stream is ~15 fps over the tunnel — fine for building, not a game stream.
+- Screen stream is ~20 fps while the screen changes (ScreenCaptureKit; the ffmpeg fallback gives ~15) over the tunnel — fine for building, not a game stream. Ctrl+V in the window pastes your Windows clipboard into the focused Mac field.
 - GitHub Actions is built for CI; using a runner as a desktop is outside their
   acceptable-use policy. Fine for a session, not as a daily driver. For daily
   use, rent an Apple-silicon Mac (Scaleway ~€0.10/h, MacStadium, MacinCloud) and

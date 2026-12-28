@@ -22,17 +22,21 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 PORT = int(os.environ.get("FM_PORT", "8080"))
 TOKEN = os.environ.get("FM_TOKEN", "")
 HELPER = os.environ.get("FM_INPUT", "/tmp/fminput")
-# auto: ffmpeg when it works, screencapture otherwise. screencapture: always the
-# WindowServer path (slower, but avfoundation can miss GPU-composited layers).
+# auto: ScreenCaptureKit helper first, then ffmpeg when it works, screencapture
+# otherwise. screencapture: always the WindowServer path (slower, but
+# avfoundation can miss GPU-composited layers).
 CAPTURE_MODE = os.environ.get("FM_CAPTURE", "auto")
+CAPTURE_HELPER = os.environ.get("FM_CAPTURE_HELPER", "/tmp/fmcapture")
+SCK_QUALITY = os.environ.get("FM_QUALITY", "0.55")
 
 # screencapture itself takes ~0.15 s per shot, so this pause sets the fallback
 # rate (~3 fps). The ffmpeg path is preferred when it has screen permission.
 FALLBACK_FRAME_INTERVAL = 0.12
 
-# Capture rate. The first version capped the stream at 8 fps; 15 fps halves the
-# age of every frame (a 1024x768 frame is ~70 KB, about 1 MB/s up the tunnel).
-STREAM_FPS = max(1, min(30, int(os.environ.get("FM_FPS", "15"))))
+# Capture rate. The first version capped the stream at 8 fps; 15 fps halved the
+# age of every frame and 20 fps (with the ScreenCaptureKit helper) trims the
+# wait for the next frame again (~65 KB per frame, about 1.3 MB/s up the tunnel).
+STREAM_FPS = max(1, min(30, int(os.environ.get("FM_FPS", "20"))))
 JPEG_Q = os.environ.get("FM_JPEG_Q", "6")
 MAX_WIDTH = int(os.environ.get("FM_MAX_WIDTH", "1800"))
 
@@ -42,8 +46,11 @@ FRAME_LOCK = threading.Lock()
 # leaves the Mac the moment ffmpeg produces it.
 FRAME_COND = threading.Condition(FRAME_LOCK)
 FRAME_SEQ = 0
+FRAME_TS = 0.0
 SCREEN = [1440, 900]
 CAPTURE = ["starting"]
+WS_CLIENTS = 0
+INPUTS = 0
 
 
 def log(*a):
@@ -116,27 +123,22 @@ def ffmpeg_screen_index():
 
 
 def store(frame):
-    global FRAME, FRAME_SEQ
+    global FRAME, FRAME_SEQ, FRAME_TS
     with FRAME_COND:
         FRAME = frame
         FRAME_SEQ += 1
+        FRAME_TS = time.time()
         FRAME_COND.notify_all()
 
 
-def capture_ffmpeg(index):
-    cmd = [
-        "ffmpeg", "-hide_banner", "-loglevel", "error",
-        "-f", "avfoundation", "-capture_cursor", "1", "-framerate", str(STREAM_FPS),
-        "-i", f"{index}:none",
-        "-vf", f"fps={STREAM_FPS},scale='min({MAX_WIDTH},iw)':-2",
-        "-q:v", JPEG_Q, "-f", "mjpeg", "-",
-    ]
-    log("capture via:", " ".join(cmd))
-    p = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+def pump_frames(p, label):
+    """Store each JPEG frame (SOI..EOI) a capture helper writes to stdout."""
     buf = b""
     try:
         while True:
-            chunk = p.stdout.read(65536)
+            # read1 returns what has arrived; read(n) would wait to fill 64 KB,
+            # which is a whole frame, so every frame waited for the next one.
+            chunk = p.stdout.read1(65536)
             if not chunk:
                 break
             buf += chunk
@@ -159,9 +161,33 @@ def capture_ffmpeg(index):
             p.kill()
         except Exception:
             pass
-        err = p.stderr.read(400).decode("utf-8", "replace")
+        err = p.stderr.read(400).decode("utf-8", "replace") if p.stderr else ""
         if err:
-            log("ffmpeg stderr:", err)
+            log(label + " stderr:", err)
+
+
+def capture_ffmpeg(index):
+    cmd = [
+        "ffmpeg", "-hide_banner", "-loglevel", "error",
+        "-f", "avfoundation", "-capture_cursor", "1", "-framerate", str(STREAM_FPS),
+        "-i", f"{index}:none",
+        "-vf", f"fps={STREAM_FPS},scale='min({MAX_WIDTH},iw)':-2",
+        "-q:v", JPEG_Q, "-f", "mjpeg", "-",
+    ]
+    log("capture via:", " ".join(cmd))
+    p = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    pump_frames(p, "ffmpeg")
+
+
+def wait_first_frame(timeout):
+    deadline = time.time() + timeout
+    while True:
+        with FRAME_LOCK:
+            if FRAME is not None:
+                return True
+        if time.time() >= deadline:
+            return False
+        time.sleep(0.1)
 
 
 def capture_screencapture():
@@ -182,19 +208,37 @@ def capture_screencapture():
 
 def start_capture():
     if CAPTURE_MODE != "screencapture":
-        idx = ffmpeg_screen_index()
-        if idx is not None:
-            CAPTURE[0] = "ffmpeg"
-            t = threading.Thread(target=capture_ffmpeg, args=(idx,), daemon=True)
-            t.start()
-            deadline = time.time() + 12
-            while time.time() < deadline:
-                with FRAME_LOCK:
-                    if FRAME:
-                        log("ffmpeg capture OK")
-                        return
-                time.sleep(0.5)
-            log("ffmpeg produced no frames, falling back")
+        # 1) ScreenCaptureKit helper: change-driven frames, short queue, about
+        #    0.3 s fresher than ffmpeg's avfoundation screen input.
+        if CAPTURE_MODE in ("auto", "sck") and os.path.exists(CAPTURE_HELPER):
+            try:
+                CAPTURE[0] = "sck"
+                p = subprocess.Popen([CAPTURE_HELPER, str(STREAM_FPS), SCK_QUALITY, str(MAX_WIDTH)],
+                                     stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+                threading.Thread(target=pump_frames, args=(p, "fmcapture"), daemon=True).start()
+                if wait_first_frame(10):
+                    log("fmcapture capture OK")
+                    return
+                log("fmcapture produced no frames; trying ffmpeg")
+                try:
+                    p.kill()
+                except Exception:
+                    pass
+            except Exception as e:
+                log("fmcapture failed to start:", e)
+        # 2) ffmpeg avfoundation.
+        if CAPTURE_MODE in ("auto", "sck", "ffmpeg"):
+            idx = ffmpeg_screen_index()
+            if idx is not None:
+                CAPTURE[0] = "ffmpeg"
+                t = threading.Thread(target=capture_ffmpeg, args=(idx,), daemon=True)
+                t.start()
+                if wait_first_frame(12):
+                    log("ffmpeg capture OK")
+                    return
+                log("ffmpeg produced no frames, falling back")
+    # 3) screencapture loop.
+    CAPTURE[0] = "screencapture"
     threading.Thread(target=capture_screencapture, daemon=True).start()
 
 
@@ -247,33 +291,25 @@ def inject_wait(args, timeout=8):
         return "", str(e)
 
 
-def osa_keystroke(s):
-    """Fallback typing through System Events, which has its own TCC identity."""
-    script = 'tell application "System Events" to keystroke "%s"' % s.replace("\\", "\\\\").replace('"', '\\"')
-    try:
-        subprocess.run(["osascript", "-e", script], capture_output=True, timeout=20)
-    except Exception as e:
-        log("osascript keystroke failed:", e)
+def paste_text(s):
+    """Clipboard + Cmd+V on the Mac, through the persistent helper when it is up."""
+    if not s:
+        return
+    inject(["paste64", base64.b64encode(s.encode("utf-8")).decode("ascii")])
 
 
 def type_text(s):
     # Clipboard + Cmd+V: Chromium's renderer ignores posted unicode key events,
     # so a paste is the one path that lands in web fields (sign-in pages) as
-    # well as native ones.
-    out, _ = inject_wait(["paste", s])
-    if out != "pasted":
-        log("helper paste:", out or "(no output)")
-        osa_keystroke(s)
-
-
-def paste_text(s):
-    out, _ = inject_wait(["paste", s])
-    if out != "pasted":
-        osa_keystroke(s)
+    # well as native ones. `paste64` carries the text base64-encoded so the
+    # persistent helper's space-split line protocol can pass any string.
+    paste_text(s)
 
 
 def handle_input(ev):
     """Translate a browser event into an fminput command."""
+    global INPUTS
+    INPUTS += 1
     w, h = SCREEN
     kind = ev.get("t")
 
@@ -372,6 +408,7 @@ class Handler(BaseHTTPRequestHandler):
 
     def handle_ws(self):
         """Input over one ordered WebSocket: no HTTP request per mouse move."""
+        global WS_CLIENTS
         if not self.authorized():
             self.send_bytes(b"no", "text/plain", 403)
             return
@@ -386,6 +423,7 @@ class Handler(BaseHTTPRequestHandler):
                           f"Sec-WebSocket-Accept: {accept}\r\n\r\n").encode())
         self.wfile.flush()
         self.close_connection = True
+        WS_CLIENTS += 1
         try:
             while True:
                 got = ws_read(self.rfile)
@@ -408,6 +446,8 @@ class Handler(BaseHTTPRequestHandler):
                     handle_input(ev)
         except Exception as e:
             log("ws closed:", e)
+        finally:
+            WS_CLIENTS -= 1
 
     def do_GET(self):
         path = urlparse(self.path).path
@@ -417,9 +457,16 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/health":
             with FRAME_LOCK:
                 size = len(FRAME) if FRAME else 0
+                age = int((time.time() - FRAME_TS) * 1000) if FRAME_TS else -1
+            try:
+                load = [round(x, 2) for x in os.getloadavg()]
+            except Exception:
+                load = []
             self.send_bytes(json.dumps({"ok": True, "screen": SCREEN,
                                         "capture": CAPTURE[0],
-                                        "frame": size, "seq": FRAME_SEQ}).encode(),
+                                        "frame": size, "seq": FRAME_SEQ,
+                                        "age_ms": age, "ws": WS_CLIENTS,
+                                        "inputs": INPUTS, "load": load}).encode(),
                             "application/json")
             return
         if path == "/":
@@ -449,10 +496,9 @@ class Handler(BaseHTTPRequestHandler):
                             FRAME_COND.wait(timeout=1.0)
                             continue
                     last = seq
-                    self.wfile.write(b"--fmframe\r\nContent-Type: image/jpeg\r\n"
-                                     b"Content-Length: " + str(len(frame)).encode() + b"\r\n\r\n")
-                    self.wfile.write(frame)
-                    self.wfile.write(b"\r\n")
+                    head = (b"--fmframe\r\nContent-Type: image/jpeg\r\nContent-Length: "
+                            + str(len(frame)).encode() + b"\r\n\r\n")
+                    self.wfile.write(head + frame + b"\r\n")
                     self.wfile.flush()
             except Exception:
                 return

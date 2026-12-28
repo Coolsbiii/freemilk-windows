@@ -71,10 +71,15 @@ jobs:
           xattr -dr com.apple.quarantine /Applications/FreeMilk.app || true
           ls -la /Applications/FreeMilk.app/Contents/MacOS/
 
-      - name: Build input helper
+      - name: Build helpers
         run: |
           set -eux
           swiftc -O bridge/input.swift -o /tmp/fminput
+          # ScreenCaptureKit capture: fresher frames than ffmpeg avfoundation.
+          # A failed build only logs; the bridge falls back to ffmpeg.
+          swiftc -O bridge/capture.swift -o /tmp/fmcapture > /tmp/shots/fmcapture-build.txt 2>&1 \
+            || echo "fmcapture build failed; ffmpeg capture stays"
+          ls -la /tmp/fminput /tmp/fmcapture || true
           /tmp/fminput trusted > /tmp/shots/trusted-before.txt 2>&1 || true
           cat /tmp/shots/trusted-before.txt
 
@@ -90,6 +95,7 @@ jobs:
           set -ux
           # Hosted runners boot with SIP off, so TCC.db can be written directly.
           sudo bash bridge/grant_tcc.sh /tmp/fminput
+          sudo bash bridge/grant_tcc.sh /tmp/fmcapture || true
           sudo bash bridge/grant_tcc.sh /usr/sbin/screencapture || true
           sudo bash bridge/grant_tcc.sh /usr/bin/osascript || true
           sudo bash bridge/grant_tcc.sh /usr/bin/python3 || true
