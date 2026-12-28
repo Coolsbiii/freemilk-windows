@@ -75,8 +75,8 @@ the streamed window:
 1. Download `windows/FreeMilkPC.bat` and `windows/FreeMilkPC.ps1` into one folder.
 2. Double-click `FreeMilkPC.bat`. The first run downloads `cloudflared.exe`
    (~35 MB) into `%LOCALAPPDATA%\FreeMilk\`; every run after is instant.
-3. It prints a URL like `https://xxxx.trycloudflare.com/mcp/<token>` and puts it
-   on the clipboard.
+3. It prints a URL like `https://xxxx.trycloudflare.com/mcp/<token>`, copies it
+   to the clipboard, and saves it to `%LOCALAPPDATA%\FreeMilk\pc-url.txt`.
 4. In FreeMilk: **Integrations → Add MCP Server…**, paste the URL, leave the API
    key empty, Connect.
 
@@ -94,6 +94,16 @@ create a fine-grained PAT at <https://github.com/settings/personal-access-tokens
 with **Actions: read and write** and **Contents: read** on this repo, and save it
 as `%APPDATA%\FreeMilk\token.txt` (or in `FREEMILK_GH_TOKEN`). The launcher then
 dispatches the workflow and waits for the link itself.
+
+## Paste and drop
+
+- **Ctrl+V** in the streamed window reads the text on the Windows clipboard (1 MB cap),
+  puts it on the Mac's clipboard through the bridge's `/clip` and sends Cmd+V to whatever
+  has focus in FreeMilk — copying on the PC and pasting into the Mac app works like a local
+  app. A short toast says when it landed.
+- **Drag files or folders** from Explorer onto the streamed window: they upload over the
+  bridge (`/drop`, 100 MB per file) into `~/Downloads` on the Mac, numbered like Finder when
+  a name is taken, and a toast shows the Mac path. Folders keep their shape.
 
 ## How it works
 

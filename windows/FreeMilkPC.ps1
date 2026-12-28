@@ -410,10 +410,14 @@ if (-not $url) {
 }
 
 $mcpUrl = "$url/mcp/$($script:Token)"
+# Keep the URL (token and all) in a file too: close the window and it is still
+# there for the next paste, since the token dies with this run.
+$urlFile = Join-Path $env:LOCALAPPDATA 'FreeMilk\pc-url.txt'
+try { Set-Content -LiteralPath $urlFile -Value $mcpUrl -Encoding ASCII } catch { }
 Write-Host ''
 Write-Host 'FreeMilk PC link is up. In FreeMilk: Integrations -> Add MCP Server..., paste:'
 Write-Host "  $mcpUrl"
-Write-Host '(already on the clipboard; no API key needed — the token is in the URL)'
+Write-Host "(already on the clipboard and saved in $urlFile; no API key needed)"
 Write-Host 'Keep this window open. Ctrl+C stops the server and the tunnel.'
 try { Set-Clipboard -Value $mcpUrl } catch { }
 
