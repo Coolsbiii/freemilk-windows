@@ -12,8 +12,9 @@ account, with your own daily allowance.
 
 ## Use it
 
-1. Download two files from this repo into the same folder on your PC:
-   [windows/FreeMilk.bat](windows/FreeMilk.bat) and [windows/FreeMilk.ps1](windows/FreeMilk.ps1)
+1. Download three files from this repo into the same folder on your PC:
+   [windows/FreeMilk.bat](windows/FreeMilk.bat), [windows/FreeMilk.ps1](windows/FreeMilk.ps1)
+   and [windows/FreeMilkAgent.ps1](windows/FreeMilkAgent.ps1)
    (open the file, use *Download raw file*).
 2. Double-click `FreeMilk.bat`.
 3. Sign in to FreeMilk inside the window (Google, your own account).
@@ -44,6 +45,27 @@ never the API, so it can wait as long as it needs.
 - Sessions are ephemeral. Sign in each new session, and keep your work in
   GitHub or FreeMilk Drive — the Mac is wiped when its run ends.
 
+## Chat working on your PC
+
+The chat on the Mac can run PowerShell on your PC — install mods, fetch files,
+read a folder, whatever the ticket needs.
+
+`FreeMilk.bat` starts `windows/FreeMilkAgent.ps1` hidden next to the window. The
+PC is behind NAT, so the agent dials out through the same tunnel: it long-polls
+`/win/poll`, runs each job with `powershell.exe` in your user profile (exit code,
+stdout and stderr capped, 60 s by default, 10 min max) and posts the result to
+`/win/result`. Commands come from `/win/exec`:
+
+```
+https://<tunnel>/win/exec?t=<token>&cmd=<url-encoded PowerShell>&timeout=<seconds>
+```
+
+The bar in the window shows `PC <name>` in green while the agent is connected.
+When a session is replaced and the tunnel changes, the agent re-reads the `live`
+release and follows the new link on its own. Stop it from Task Manager
+(`powershell.exe` running `FreeMilkAgent.ps1`); running `FreeMilk.bat` again
+while it is up is a no-op (named mutex). Its log is `%TEMP%\FreeMilk-agent.log`.
+
 ## Starting a session from the launcher (optional)
 
 To have `FreeMilk.bat` press Run workflow for you, give it a GitHub token:
@@ -58,11 +80,13 @@ dispatches the workflow and waits for the link itself.
 | --- | --- |
 | `.github/workflows/freemilk.yml` | Boots `macos-26`, installs FreeMilk, launches it, starts the bridge, opens a Cloudflare tunnel, publishes the link to the `live` release |
 | `bridge/server.py` | Streams the Mac screen as MJPEG and forwards input to CoreGraphics |
+| `bridge/winchan.py` | Job queue between the chat and the Windows PC agent (`/win/exec`, `/win/poll`, `/win/result`) |
 | `bridge/ui.html` | The browser desktop: letterbox-aware pointer mapping, key batching, fullscreen |
 | `bridge/input.swift` | CoreGraphics injector: pid-targeted keys, AX verification, clipboard paste |
 | `bridge/grant_tcc.sh` | Grants Accessibility + Screen Recording (runners boot with SIP off) |
 | `bridge/keyboard_selftest.sh` | Proves which typing path works on that runner |
 | `windows/FreeMilk.bat`, `windows/FreeMilk.ps1` | The Windows launcher |
+| `windows/FreeMilkAgent.ps1` | The PC agent: polls the bridge and runs PowerShell jobs on this PC |
 
 The live link lives in the `live` release as `url.txt`; its `updated_at` is when
 the session started.

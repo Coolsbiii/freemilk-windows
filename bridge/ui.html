@@ -49,6 +49,7 @@
   <span class="dot" id="dot"></span>
   <span id="status">connecting…</span>
   <button id="keys" title="Send keyboard to the Mac">⌨ Keyboard</button>
+  <span id="pc" title="Windows PC agent: lets the chat on the Mac run PowerShell here">PC off</span>
   <button id="fit" title="Toggle 1:1 pixels">1:1</button>
   <button id="fs" title="Fullscreen">⛶</button>
 </div>
@@ -200,6 +201,22 @@ document.getElementById('fs').onclick = () => {
 };
 document.addEventListener('mousemove', () => document.getElementById('bar').classList.add('show'));
 setTimeout(() => document.getElementById('bar').classList.remove('show'), 2600);
+
+// Is this PC's agent polling? Green means the chat has a shell on this PC.
+const pcEl = document.getElementById('pc');
+async function pcTick() {
+  try {
+    const r = await fetch('/win/status?t=' + encodeURIComponent(TOKEN));
+    const s = await r.json();
+    pcEl.textContent = s.agent ? ('PC ' + (s.host || 'on')) : 'PC off';
+    pcEl.style.color = s.agent ? '#4ec97a' : '';
+  } catch (e) {
+    pcEl.textContent = 'PC off';
+    pcEl.style.color = '';
+  }
+}
+pcTick();
+setInterval(pcTick, 15000);
 </script>
 </body>
 </html>
