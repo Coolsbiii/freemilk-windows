@@ -81,9 +81,14 @@ Logs: `%TEMP%\fm-pc-tunnel.log`.
 
 To have `FreeMilk.bat` press Run workflow for you, give it a GitHub token:
 create a fine-grained PAT at <https://github.com/settings/personal-access-tokens/new>
-with **Actions: read and write** and **Contents: read** on this repo, and save it
-as `%APPDATA%\FreeMilk\token.txt` (or in `FREEMILK_GH_TOKEN`). The launcher then
-dispatches the workflow and waits for the link itself.
+with **Actions: read and write** and **Contents: read** on this repo. Run
+`FreeMilk.bat -Setup` (or just double-click `FreeMilk.bat` when no token is saved
+yet and no session is up): it asks you to paste the token, saves it to
+`%APPDATA%\FreeMilk\token.txt` encrypted with Windows DPAPI (only your Windows
+user can decrypt it), and prints a status line saying whether GitHub accepts it.
+`FREEMILK_GH_TOKEN` in the environment wins over the saved one, and an older
+plain-text `token.txt` is still read. With it saved, the launcher dispatches the
+workflow and waits for the link itself.
 
 ## How it works
 
