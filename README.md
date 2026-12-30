@@ -36,6 +36,9 @@ never the API, so it can wait as long as it needs.
 - A manual **Run workflow** replaces the live session at once; the scheduled run
   waits in line and takes over when the current session ends, so it never cuts
   someone off mid-build.
+- If a session is replaced while the window is open, its tunnel goes dead and the
+  page shows **reconnecting…**: it watches the `live` release and moves itself to the
+  new session's link within 30 seconds of that link being published, no relaunch.
 - If the macOS runner pool is full a run can fail without ever starting a step;
   `.github/workflows/retry.yml` re-dispatches until a Mac lands.
 - Ending a session early: cancel the run in the **Actions** tab.

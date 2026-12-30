@@ -74,9 +74,60 @@ const statusEl = document.getElementById('status');
 const hint = document.getElementById('hint');
 
 img.src = '/stream?t=' + encodeURIComponent(TOKEN) + '&x=' + Date.now();
-img.onload = () => { dot.classList.add('on'); statusEl.textContent = 'live'; };
-img.onerror = () => { dot.classList.remove('on'); statusEl.textContent = 'reconnecting…';
+img.onload = () => { wentLive(); };
+img.onerror = () => { wentDown();
   setTimeout(() => { img.src = '/stream?t=' + encodeURIComponent(TOKEN) + '&x=' + Date.now(); }, 1500); };
+
+// When a new run replaces the session, this tunnel dies for good. While the
+// stream is down, look at the rolling `live` release: a url.txt published after
+// this page loaded is a new session, and the page moves to it by itself.
+// The public GitHub API allows 60 requests an hour per address, so the check
+// runs only while disconnected, every 15 s (a fresh session takes minutes to
+// publish, so the 30 s budget is met with room to spare).
+const LIVE_RELEASE = 'https://api.github.com/repos/Coolsbiii/freemilk-windows/releases/tags/live';
+const PAGE_LOADED_AT = Date.now();
+const RECONNECT_POLL_MS = 15000;
+let watchTimer = null, watching = false;
+
+function wentLive() {
+  dot.classList.add('on');
+  statusEl.textContent = 'live';
+  document.getElementById('bar').classList.remove('show');
+  watching = false;
+  clearTimeout(watchTimer);
+}
+
+function wentDown() {
+  dot.classList.remove('on');
+  statusEl.textContent = 'reconnecting…';
+  document.getElementById('bar').classList.add('show');
+  if (!watching) { watching = true; watchForNewSession(); }
+}
+
+async function watchForNewSession() {
+  if (!watching) return;
+  try {
+    const r = await fetch(LIVE_RELEASE, { headers: { Accept: 'application/vnd.github+json' }, cache: 'no-store' });
+    if (r.ok) {
+      const rel = await r.json();
+      const asset = (rel.assets || []).find((a) => a.name === 'url.txt');
+      const published = asset ? Date.parse(asset.updated_at) : 0;
+      if (asset && published > PAGE_LOADED_AT - 5000) {
+        const a = await fetch(asset.url, { headers: { Accept: 'application/octet-stream' }, cache: 'no-store' });
+        if (a.ok) {
+          const link = (await a.text()).split(/\r?\n/).map((s) => s.trim()).find(Boolean);
+          const base = link && link.replace(/\/?\?.*$/, '');
+          if (base && base !== location.origin) {
+            statusEl.textContent = 'new session — moving to it…';
+            location.replace(link);
+            return;
+          }
+        }
+      }
+    }
+  } catch (e) { /* offline or rate-limited: try again on the next tick */ }
+  if (watching) watchTimer = setTimeout(watchForNewSession, RECONNECT_POLL_MS);
+}
 
 // Input rides one WebSocket. The old path opened an HTTP request per event;
 // each cost a full tunnel round-trip (~230 ms), and the backlog of pending
@@ -88,7 +139,7 @@ function connectInput() {
     ws = new WebSocket((location.protocol === 'https:' ? 'wss://' : 'ws://') +
       location.host + '/ws?t=' + encodeURIComponent(TOKEN));
     ws.onopen = () => { wsReady = true; };
-    ws.onclose = () => { wsReady = false; setTimeout(connectInput, 1000); };
+    ws.onclose = () => { wsReady = false; if (!dot.classList.contains('on')) wentDown(); setTimeout(connectInput, 1000); };
     ws.onerror = () => { try { ws.close(); } catch (e) {} };
   } catch (e) { wsReady = false; setTimeout(connectInput, 1000); }
 }
